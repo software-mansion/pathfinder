@@ -1,0 +1,220 @@
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{ensure, Context, Result};
+use clap::Args;
+use time::macros::format_description;
+use time::OffsetDateTime;
+
+use crate::metadata::RunMetadata;
+use crate::report;
+
+#[derive(Args, Debug, Clone)]
+pub struct RunArgs {
+    /// A binary to measure, as `LABEL=PATH`, e.g.
+    /// `my-feature=./target/release/pathfinder`. Repeat the flag for each binary.
+    #[arg(
+        long = "binary",
+        value_name = "LABEL=PATH",
+        required = true,
+        value_parser = parse_binary
+    )]
+    pub binaries: Vec<Binary>,
+
+    /// Directory to create the run directory in. Defaults to `benchmarks/runs`,
+    /// next to the harness crate, wherever the command is run from.
+    #[arg(long, value_name = "DIR")]
+    pub output_dir: Option<PathBuf>,
+
+    /// Extra information to record in the metadata, as `KEY=VALUE`, e.g.
+    /// `run_url=https://...`. Repeat the flag for each pair. The keys
+    /// `<label>.ref` and `<label>.commit` fill in the git ref and commit of
+    /// the binary with that label.
+    #[arg(long = "context", value_name = "KEY=VALUE", value_parser = parse_context)]
+    pub context: Vec<(String, String)>,
+}
+
+/// A binary to measure, from `--binary LABEL=PATH`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binary {
+    /// Name of the binary, referring e.g. to a version or a branch.
+    pub label: String,
+    /// Absolute path to the executable.
+    pub path: PathBuf,
+}
+
+pub fn run(args: &RunArgs) -> Result<PathBuf> {
+    let binaries = resolve_binaries(&args.binaries)?;
+    let context = resolve_context(&args.context)?;
+    let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
+    let run_dir = create_run_dir(&output_dir, &run_name(&binaries, OffsetDateTime::now_utc()))?;
+
+    // TODO: Collect scenarios
+    let scenarios = vec![];
+    let mut metadata = RunMetadata::collect(&binaries, context, scenarios)?;
+
+    // TODO: Run scenarios
+
+    metadata.finish();
+    metadata.write(&run_dir)?;
+    report::write(&metadata, &run_dir)?;
+
+    Ok(run_dir)
+}
+
+/// Parse `--binary LABEL=PATH`, e.g. `v0.24.3=./target/release/pathfinder`.
+fn parse_binary(value: &str) -> Result<Binary, String> {
+    match value.split_once('=') {
+        Some((label, path)) if !label.is_empty() && !path.is_empty() => Ok(Binary {
+            label: label.to_string(),
+            path: PathBuf::from(path),
+        }),
+        _ => Err("expected LABEL=PATH, e.g. v0.24.3=./pathfinder".into()),
+    }
+}
+
+/// Parse `--context KEY=VALUE`, e.g. `run_url=https://...`.
+fn parse_context(value: &str) -> Result<(String, String), String> {
+    match value.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key.to_string(), value.to_string())),
+        _ => Err("expected KEY=VALUE, e.g. run_url=https://...".into()),
+    }
+}
+
+/// Turn the `--context` pairs into a map, rejecting keys given twice.
+fn resolve_context(pairs: &[(String, String)]) -> Result<BTreeMap<String, String>> {
+    let mut context = BTreeMap::new();
+    for (key, value) in pairs {
+        ensure!(
+            context.insert(key.clone(), value.clone()).is_none(),
+            "context key {key} given twice"
+        );
+    }
+    Ok(context)
+}
+
+/// Check that the labels are unique and the files exist, and make the paths
+/// absolute. Keeps the order from the command line. Whether a binary runs at
+/// all shows up when a scenario starts it.
+fn resolve_binaries(binaries: &[Binary]) -> Result<Vec<Binary>> {
+    let mut seen = HashSet::new();
+    binaries
+        .iter()
+        .map(|binary| {
+            let label = &binary.label;
+            ensure!(seen.insert(label), "binary label {label} given twice");
+
+            let path = absolute_path(&binary.path);
+            ensure!(path.is_file(), "{label}: {} not found", path.display());
+
+            Ok(Binary {
+                label: label.clone(),
+                path,
+            })
+        })
+        .collect()
+}
+
+fn absolute_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path)
+        .or_else(|_| std::path::absolute(path))
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Name of the run directory: the start time, then the binary labels, e.g.
+/// `2026-12-04_14-48-20_v0.24.3_vs_main`. The date comes first so that
+/// runs sort by time, and there are no `:` so the name works with `scp`.
+fn run_name(binaries: &[Binary], now: OffsetDateTime) -> String {
+    let date_time = now
+        .format(format_description!(
+            "[year]-[month]-[day]_[hour]-[minute]-[second]"
+        ))
+        .expect("the format has only date and time components");
+    let labels = binaries
+        .iter()
+        .map(|binary| sanitize_label(&binary.label))
+        .collect::<Vec<_>>()
+        .join("_vs_");
+
+    format!("{date_time}_{labels}")
+}
+
+/// Replace characters that are unsafe in a directory name, e.g. the `/` in
+/// `feature/foo`, with `-`.
+fn sanitize_label(label: &str) -> String {
+    label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// `benchmarks/runs`, one level above the harness crate. The path is fixed at
+/// build time, so a binary copied to another machine should get
+/// `--output-dir` instead.
+fn default_output_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../runs")
+}
+
+/// Create `<output_dir>/<run_name>`. Fails if it already exists, so a run
+/// never overwrites another.
+fn create_run_dir(output_dir: &Path, run_name: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(output_dir)
+        .with_context(|| format!("creating {}", output_dir.display()))?;
+    let run_dir = absolute_path(output_dir).join(run_name);
+    std::fs::create_dir(&run_dir)
+        .with_context(|| format!("creating run directory {}", run_dir.display()))?;
+    Ok(run_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_context_splits_on_first_equals() {
+        assert_eq!(
+            parse_context("run_url=https://x/?a=b").unwrap(),
+            ("run_url".to_string(), "https://x/?a=b".to_string())
+        );
+        assert_eq!(
+            parse_context("note=").unwrap(),
+            ("note".into(), String::new())
+        );
+        assert!(parse_context("=value").is_err());
+        assert!(parse_context("no-equals").is_err());
+    }
+
+    #[test]
+    fn run_name_puts_date_first_and_sanitizes_labels() {
+        let binaries = [
+            Binary {
+                label: "v0.24.3".into(),
+                path: PathBuf::new(),
+            },
+            Binary {
+                label: "feature/foo bar".into(),
+                path: PathBuf::new(),
+            },
+        ];
+        let now = time::macros::datetime!(2026-12-04 14:48:20.431 UTC);
+        assert_eq!(
+            run_name(&binaries, now),
+            "2026-12-04_14-48-20_v0.24.3_vs_feature-foo-bar"
+        );
+    }
+
+    #[test]
+    fn create_run_dir_refuses_to_overwrite() {
+        let output_dir = std::env::temp_dir().join(format!("bench-run-dir-{}", std::process::id()));
+        let run_dir = create_run_dir(&output_dir, "run").unwrap();
+        assert!(run_dir.is_dir());
+        assert!(create_run_dir(&output_dir, "run").is_err());
+        std::fs::remove_dir_all(&output_dir).unwrap();
+    }
+}
