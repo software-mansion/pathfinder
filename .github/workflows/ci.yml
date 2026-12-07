@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      benchmark_harness: ${{ steps.filter.outputs.benchmark_harness }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dorny/paths-filter@v4.0.3
@@ -31,6 +32,11 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - '.github/workflows/**'
+            benchmark_harness:
+              - 'benchmarks/benchmark-harness/**'
+              - 'rust-toolchain.toml'
+              - 'rustfmt.toml'
+              - '.github/workflows/ci.yml'
 
   test-all-features:
     needs: detect-changes
@@ -254,6 +260,29 @@ jobs:
         run: |
           cd crates/load-test
           cargo check
+
+  benchmark-harness:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.benchmark_harness == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        working-directory: benchmarks/benchmark-harness
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: benchmarks/benchmark-harness
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - run: cargo +nightly fmt --all -- --check
+      - run: cargo clippy --all-targets --locked -- -D warnings -D rust_2018_idioms
+      - run: cargo test --locked
 
   # The Docker build excludes rust-toolchain.toml from its context, so the only thing
   # setting the build's Rust version is the base image tag in the Dockerfile. Guard
