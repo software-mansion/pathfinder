@@ -12,7 +12,8 @@ use crate::report;
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
     /// A binary to measure, as `LABEL=PATH`, e.g.
-    /// `my-feature=./target/release/pathfinder`. Repeat the flag for each binary.
+    /// `my-feature=./target/release/pathfinder`. Repeat the flag for each
+    /// binary.
     #[arg(
         long = "binary",
         value_name = "LABEL=PATH",
