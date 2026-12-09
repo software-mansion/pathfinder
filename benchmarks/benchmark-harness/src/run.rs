@@ -7,7 +7,8 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::metadata::RunMetadata;
-use crate::report;
+use crate::node::StarknetNetwork;
+use crate::{node, report};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -32,6 +33,20 @@ pub struct RunArgs {
     /// `<label>.commit` fills in the commit of the binary with that label.
     #[arg(long = "context", value_name = "KEY=VALUE", value_parser = parse_context)]
     pub context: Vec<(String, String)>,
+
+    /// Database to start each binary on, e.g. an unpacked snapshot. Every
+    /// binary gets its own copy, so this file is never modified.
+    #[arg(long, value_name = "PATH")]
+    pub db: Option<PathBuf>,
+
+    /// Starknet network of the `--db` database.
+    #[arg(long, value_enum, default_value = "mainnet")]
+    pub starknet_network: StarknetNetwork,
+
+    /// Ethereum endpoint for the nodes. Defaults to a public one, except for
+    /// `sepolia-integration`. Not recorded, since it may hold an API key.
+    #[arg(long, value_name = "URL")]
+    pub ethereum_url: Option<String>,
 }
 
 /// A binary to measure, from `--binary LABEL=PATH`.
@@ -46,18 +61,41 @@ pub struct Binary {
 pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let binaries = resolve_binaries(&args.binaries)?;
     let context = resolve_context(&args.context)?;
+    // Checked before anything is created.
+    let db = args
+        .db
+        .as_deref()
+        .map(|db| resolve_db(db, args))
+        .transpose()?;
     let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, OffsetDateTime::now_utc()))?;
 
     let mut metadata = RunMetadata::collect(&binaries, context)?;
 
-    // TODO: Run scenarios
+    if let Some((db, ethereum_url)) = db {
+        for binary in &binaries {
+            eprintln!("Starting {} on a copy of {}", binary.label, db.display());
+            let startup = node::startup(binary, db, args.starknet_network, ethereum_url, &run_dir)?;
+            metadata.startup.push(startup);
+        }
+    }
+
+    // TODO: Run the other scenarios (RPC load, sync).
 
     metadata.finish();
     metadata.write(&run_dir)?;
     report::write(&metadata, &run_dir)?;
 
     Ok(run_dir)
+}
+
+/// The database and the Ethereum endpoint to start the nodes with.
+fn resolve_db<'a>(db: &'a Path, args: &'a RunArgs) -> Result<(&'a Path, &'a str)> {
+    ensure!(db.is_file(), "database {} not found", db.display());
+    let ethereum_url = (args.ethereum_url.as_deref())
+        .or(args.starknet_network.default_ethereum_url())
+        .context("--ethereum-url is required for this network")?;
+    Ok((db, ethereum_url))
 }
 
 /// Parse `--binary LABEL=PATH`, e.g. `v0.24.3=./target/release/pathfinder`.
@@ -139,7 +177,7 @@ fn run_name(binaries: &[Binary], now: OffsetDateTime) -> String {
 
 /// Replace characters that are unsafe in a directory name, e.g. the `/` in
 /// `feature/foo`, with `-`.
-fn sanitize_label(label: &str) -> String {
+pub(crate) fn sanitize_label(label: &str) -> String {
     label
         .chars()
         .map(|c| {
