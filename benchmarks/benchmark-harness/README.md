@@ -46,5 +46,5 @@ It needs:
   `roles/iap.tunnelResourceAccessor`.
 - A subnet named `pathfinder-bench-subnet`, whose firewall only allows SSH
   from IAP (`35.235.240.0/20`).
-- Repository variables `BENCH_GCP_WIF_PROVIDER`, `BENCH_GCP_SERVICE_ACCOUNT`
-  and `BENCH_GCP_ZONE`.
+- Repository variables `BENCHMARK_GCP_WIF_PROVIDER`,
+  `BENCHMARK_GCP_SERVICE_ACCOUNT` and `BENCHMARK_GCP_ZONE`.
