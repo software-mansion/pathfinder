@@ -1,0 +1,196 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      refs:
+        description: Refs to measure, separated by spaces (branches, tags or full SHAs)
+        required: true
+        type: string
+      machine_type:
+        description: GCP machine type of the VM
+        required: true
+        default: n2-standard-4
+        type: string
+  # TODO: lets us test the workflow before it is on main. Remove before merging.
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - benchmarks/**
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CLOUDSDK_CORE_DISABLE_PROMPTS: 1
+
+jobs:
+  # Turns the `refs` input into a build matrix.
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      refs: ${{ steps.refs.outputs.refs }}
+    steps:
+      - id: refs
+        env:
+          REFS: ${{ inputs.refs || github.head_ref }}
+        run: |
+          echo "refs=$(jq -cn --arg refs "$REFS" \
+            '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
+            >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.refs) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: out/pathfinder
+          key: pathfinder-${{ steps.sha.outputs.sha }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: arduino/setup-protoc@v3.0.0
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: Swatinem/rust-cache@v2.9.3
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # Same profile as the released binaries.
+          cargo build --locked --profile release-lto -p pathfinder --bin pathfinder
+          mkdir -p out
+          cp target/release-lto/pathfinder out/
+
+      - env:
+          REF: ${{ matrix.ref }}
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          echo "$REF" > out/ref
+          echo "$SHA" > out/commit
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pathfinder-${{ matrix.index }}
+          path: out/
+
+  run:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      VM_NAME: pathfinder-bench-${{ github.run_id }}-${{ github.run_attempt }}
+      CLOUDSDK_COMPUTE_ZONE: ${{ vars.BENCH_GCP_ZONE }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: google-github-actions/auth@v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.BENCH_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.BENCH_GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v3.0.1
+
+      # Created first, so it boots while the harness builds.
+      # --threads-per-core=1 turns off SMT, a big source of noise.
+      # --max-run-duration deletes the VM even if this job can't.
+      - name: Create VM
+        env:
+          MACHINE_TYPE: ${{ inputs.machine_type || 'n2-standard-4' }}
+        run: |
+          gcloud compute instances create "$VM_NAME" \
+            --machine-type="$MACHINE_TYPE" \
+            --threads-per-core=1 \
+            --image-family=ubuntu-2404-lts-amd64 \
+            --image-project=ubuntu-os-cloud \
+            --subnet=pathfinder-bench-subnet \
+            --metadata=enable-oslogin=TRUE \
+            --no-service-account --no-scopes \
+            --max-run-duration=3h \
+            --instance-termination-action=DELETE
+
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: benchmarks/benchmark-harness
+
+      - run: cargo build --release --locked --manifest-path benchmarks/benchmark-harness/Cargo.toml
+
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: pathfinder-*
+          path: artifacts
+
+      - name: Prepare bundle
+        run: |
+          mkdir -p bundle/bin
+          cp benchmarks/benchmark-harness/target/release/bench bundle/
+
+          args=(./bench run --output-dir runs)
+          args+=(--context "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          # In the order the refs were given.
+          labels=" "
+          for dir in $(ls -d artifacts/pathfinder-* | sort -t- -k2 -n); do
+            index=${dir##*-}
+            ref=$(cat "$dir/ref")
+            # Labels must be unique, but the same ref can be given twice.
+            label=$ref
+            [[ $labels == *" $label "* ]] && label="$ref-$index"
+            labels+="$label "
+            cp "$dir/pathfinder" "bundle/bin/$index"
+            args+=(--binary "$label=bin/$index")
+            args+=(--context "$label.ref=$ref" --context "$label.commit=$(cat "$dir/commit")")
+          done
+
+          {
+            echo 'cd "$(dirname "$0")"'
+            # Artifacts lose the executable bit.
+            echo 'chmod +x bench bin/*'
+            printf '%q ' "${args[@]}"
+          } > bundle/run.sh
+          cat bundle/run.sh
+          tar -czf bundle.tar.gz -C bundle .
+
+      # The first ssh adds a key to the service account's OS Login profile.
+      # Let it expire with the VM, so keys don't pile up.
+      - name: Wait for VM
+        run: |
+          for _ in $(seq 30); do
+            gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true 2>/dev/null && exit 0
+            sleep 10
+          done
+          # Once more, to show the error.
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true
+
+      - name: Run benchmark
+        run: |
+          gcloud compute scp --tunnel-through-iap bundle.tar.gz "$VM_NAME:~/"
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap \
+            --command='mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/run.sh'
+          gcloud compute scp --tunnel-through-iap --recurse "$VM_NAME:~/bench/runs" .
+          cat runs/*/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      # TODO: push the results to the repository, like maat does.
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: benchmark-${{ github.run_id }}
+          path: runs/
+
+      - name: Delete VM
+        if: always()
+        run: gcloud compute instances delete "$VM_NAME" --quiet || true
