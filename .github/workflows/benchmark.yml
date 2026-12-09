@@ -12,14 +12,14 @@ on:
         required: true
         default: n2-standard-4
         type: string
-  # TODO: lets us test the workflow before it is on main. Remove before merging.
-  pull_request:
-    paths:
-      - .github/workflows/benchmark.yml
-      - benchmarks/**
 
 permissions:
   contents: read
+
+# A new run of the same refs cancels the old one. Deleting the VM still runs.
+concurrency:
+  group: benchmark-${{ inputs.refs }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,7 +34,7 @@ jobs:
     steps:
       - id: refs
         env:
-          REFS: ${{ inputs.refs || github.head_ref }}
+          REFS: ${{ inputs.refs }}
         run: |
           echo "refs=$(jq -cn --arg refs "$REFS" \
             '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
@@ -96,14 +96,14 @@ jobs:
       id-token: write
     env:
       VM_NAME: pathfinder-bench-${{ github.run_id }}-${{ github.run_attempt }}
-      CLOUDSDK_COMPUTE_ZONE: ${{ vars.BENCH_GCP_ZONE }}
+      CLOUDSDK_COMPUTE_ZONE: ${{ vars.BENCHMARK_GCP_ZONE }}
     steps:
       - uses: actions/checkout@v7.0.1
 
       - uses: google-github-actions/auth@v3.0.0
         with:
-          workload_identity_provider: ${{ vars.BENCH_GCP_WIF_PROVIDER }}
-          service_account: ${{ vars.BENCH_GCP_SERVICE_ACCOUNT }}
+          workload_identity_provider: ${{ vars.BENCHMARK_GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.BENCHMARK_GCP_SERVICE_ACCOUNT }}
 
       - uses: google-github-actions/setup-gcloud@v3.0.1
 
@@ -112,7 +112,7 @@ jobs:
       # --max-run-duration deletes the VM even if this job can't.
       - name: Create VM
         env:
-          MACHINE_TYPE: ${{ inputs.machine_type || 'n2-standard-4' }}
+          MACHINE_TYPE: ${{ inputs.machine_type }}
         run: |
           gcloud compute instances create "$VM_NAME" \
             --machine-type="$MACHINE_TYPE" \
