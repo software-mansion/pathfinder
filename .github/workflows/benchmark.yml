@@ -116,6 +116,7 @@ jobs:
       - name: Create VM
         env:
           MACHINE_TYPE: ${{ inputs.machine_type }}
+          SERVICE_ACCOUNT: ${{ vars.BENCHMARK_GCP_SERVICE_ACCOUNT }}
         run: |
           gcloud compute instances create "$VM_NAME" \
             --machine-type="$MACHINE_TYPE" \
@@ -127,6 +128,9 @@ jobs:
             --no-service-account --no-scopes \
             --max-run-duration=3h \
             --instance-termination-action=DELETE
+          # SSH access to this VM only, gone with the VM.
+          gcloud compute instances add-iam-policy-binding "$VM_NAME" --format=none \
+            --member="serviceAccount:$SERVICE_ACCOUNT" --role=roles/compute.osAdminLogin
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
