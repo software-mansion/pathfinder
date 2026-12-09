@@ -75,17 +75,22 @@ jobs:
           mkdir -p out
           cp target/release-lto/pathfinder out/
 
+      # Each artifact holds a directory named after the index, so they can be
+      # merged on download.
       - env:
+          INDEX: ${{ matrix.index }}
           REF: ${{ matrix.ref }}
           SHA: ${{ steps.sha.outputs.sha }}
         run: |
-          echo "$REF" > out/ref
-          echo "$SHA" > out/commit
+          mkdir -p "dist/$INDEX"
+          cp out/pathfinder "dist/$INDEX/"
+          echo "$REF" > "dist/$INDEX/ref"
+          echo "$SHA" > "dist/$INDEX/commit"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: pathfinder-${{ matrix.index }}
-          path: out/
+          path: dist/
 
   run:
     needs: build
@@ -142,6 +147,7 @@ jobs:
         with:
           pattern: pathfinder-*
           path: artifacts
+          merge-multiple: true
 
       - name: Prepare bundle
         run: |
@@ -152,8 +158,8 @@ jobs:
           args+=(--context "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
           # In the order the refs were given.
           labels=" "
-          for dir in $(ls -d artifacts/pathfinder-* | sort -t- -k2 -n); do
-            index=${dir##*-}
+          for dir in $(ls -d artifacts/* | sort -t/ -k2 -n); do
+            index=${dir##*/}
             ref=$(cat "$dir/ref")
             # Labels must be unique, but the same ref can be given twice.
             label=$ref
