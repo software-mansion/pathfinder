@@ -32,3 +32,24 @@ Each run creates a new directory in `--output-dir`, named after its start time a
     and CPU platform, since VMs of the same type can get different CPUs
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
+
+## Running on GCP
+
+The `Benchmark` workflow builds the given refs and runs the harness on a fresh
+GCP VM. Results are uploaded as an artifact.
+
+```sh
+gh workflow run benchmark.yml -f refs=main
+gh workflow run benchmark.yml -f refs="main v0.24.3"
+```
+
+It needs:
+
+- A service account the workflow can impersonate through
+  [Workload Identity Federation](https://github.com/google-github-actions/auth#setup),
+  with `roles/compute.instanceAdmin.v1`, `roles/compute.osAdminLogin` and
+  `roles/iap.tunnelResourceAccessor`.
+- A subnet named `pathfinder-bench-subnet`, whose firewall only allows SSH
+  from IAP (`35.235.240.0/20`).
+- Repository variables `BENCH_GCP_WIF_PROVIDER`, `BENCH_GCP_SERVICE_ACCOUNT`
+  and `BENCH_GCP_ZONE`.
