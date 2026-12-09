@@ -40,7 +40,10 @@ The `Benchmark` workflow builds the given refs and runs the harness on a fresh G
 ```sh
 gh workflow run benchmark.yml -f refs=main
 gh workflow run benchmark.yml -f refs="main v0.24.3"
+gh workflow run benchmark.yml -f refs=main -f starknet_network=sepolia-integration -f ethereum_url=wss://...
 ```
+
+The VM gets 4 local SSDs in RAID 0, and the latest snapshot of the chosen Starknet network is unpacked there before the run. Its date goes into the run context.
 
 It needs:
 
