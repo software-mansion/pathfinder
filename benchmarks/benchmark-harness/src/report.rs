@@ -88,17 +88,7 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
             .map(|(key, value)| [key.clone(), value.clone()]);
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
-
-    let scenarios = if m.scenarios.is_empty() {
-        "No scenarios yet.".to_string()
-    } else {
-        m.scenarios
-            .iter()
-            .map(|scenario| format!("- {scenario}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    section(out, "Scenarios", &scenarios)
+    Ok(())
 }
 
 fn section(out: &mut String, title: &str, body: &str) -> std::fmt::Result {
@@ -171,7 +161,6 @@ mod tests {
                 memory_total_mb: 61440,
                 gcp,
             },
-            scenarios: vec![],
         }
     }
 
@@ -188,7 +177,6 @@ mod tests {
         assert!(report.contains("| main | main | `0123abcd` | `/bin/pathfinder` |"));
         assert!(report.contains("| GCP machine type | c4-standard-16 |"));
         assert!(report.contains("| run_url | https://example.com |"));
-        assert!(report.contains("No scenarios yet."));
     }
 
     #[test]
