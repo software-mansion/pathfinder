@@ -36,8 +36,6 @@ pub struct RunMetadata {
     pub context: BTreeMap<String, String>,
     pub binaries: Vec<BinaryMetadata>,
     pub machine: Machine,
-    /// Names of the scenarios this run executes.
-    pub scenarios: Vec<String>,
 }
 
 /// One measured Pathfinder binary.
@@ -77,11 +75,7 @@ pub struct Gcp {
 
 impl RunMetadata {
     /// Collect the metadata at the start of a run.
-    pub fn collect(
-        binaries: &[Binary],
-        context: BTreeMap<String, String>,
-        scenarios: Vec<String>,
-    ) -> Result<Self> {
+    pub fn collect(binaries: &[Binary], context: BTreeMap<String, String>) -> Result<Self> {
         let started_at = OffsetDateTime::now_utc();
         let binaries = binaries
             .iter()
@@ -97,7 +91,6 @@ impl RunMetadata {
             context,
             binaries,
             machine: Machine::collect()?,
-            scenarios,
         })
     }
 
@@ -222,7 +215,6 @@ mod tests {
                 path: PathBuf::from("/bin/pathfinder"),
             }],
             context,
-            vec![],
         )
         .unwrap();
         meta.finish();

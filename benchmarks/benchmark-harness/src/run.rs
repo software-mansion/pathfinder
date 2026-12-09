@@ -50,9 +50,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, OffsetDateTime::now_utc()))?;
 
-    // TODO: Collect scenarios
-    let scenarios = vec![];
-    let mut metadata = RunMetadata::collect(&binaries, context, scenarios)?;
+    let mut metadata = RunMetadata::collect(&binaries, context)?;
 
     // TODO: Run scenarios
 
