@@ -90,6 +90,9 @@ jobs:
   run:
     needs: build
     runs-on: ubuntu-24.04
+    # Only this environment may use the GCP service account, and its runs
+    # need an approval.
+    environment: benchmark
     timeout-minutes: 60
     permissions:
       contents: read
