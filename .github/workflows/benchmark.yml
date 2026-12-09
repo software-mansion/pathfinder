@@ -25,13 +25,19 @@ on:
         description: Ethereum WebSocket endpoint. Defaults to a public one, except for sepolia-integration
         required: false
         type: string
+  # TODO: lets us test on testnet before the workflow is on main. Remove before merging.
+  # Measures v0.24.3 twice to see the noise. Both use one cached binary.
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - benchmarks/**
 
 permissions:
   contents: read
 
 # A new run of the same refs cancels the old one. Deleting the VM still runs.
 concurrency:
-  group: benchmark-${{ inputs.refs }}
+  group: benchmark-${{ inputs.refs || github.head_ref }}
   cancel-in-progress: true
 
 env:
@@ -47,7 +53,7 @@ jobs:
     steps:
       - id: refs
         env:
-          REFS: ${{ inputs.refs }}
+          REFS: ${{ inputs.refs || 'v0.24.3 v0.24.3' }}
         run: |
           echo "refs=$(jq -cn --arg refs "$REFS" \
             '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
@@ -134,7 +140,7 @@ jobs:
       # The database goes on 4 local SSDs (1.5 TB).
       - name: Create VM
         env:
-          MACHINE_TYPE: ${{ inputs.machine_type }}
+          MACHINE_TYPE: ${{ inputs.machine_type || 'n2-standard-4' }}
           SERVICE_ACCOUNT: ${{ vars.BENCHMARK_GCP_SERVICE_ACCOUNT }}
         run: |
           gcloud compute instances create "$VM_NAME" \
@@ -167,7 +173,7 @@ jobs:
 
       - name: Prepare bundle
         env:
-          STARKNET_NETWORK: ${{ inputs.starknet_network }}
+          STARKNET_NETWORK: ${{ inputs.starknet_network || 'sepolia-testnet' }}
           ETHEREUM_URL: ${{ inputs.ethereum_url }}
         run: |
           mkdir -p bundle/bin
