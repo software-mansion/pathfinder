@@ -4,8 +4,6 @@ The benchmark harness is a tool for running Pathfinder performance benchmarks an
 
 It is a standalone crate, not part of the Pathfinder workspace.
 
-<!-- TODO: Add scenarios -->
-
 ## Usage
 
 ```sh
@@ -17,6 +15,26 @@ bench run \
 ```
 
 See `bench run --help` for all options.
+
+### RPC load
+
+Each JSON-RPC method gets requests of its own, e.g.
+`starknet_traceTransaction`. `starknet_getEvents` is measured twice, once
+with `(address + key)` for one contract's events over 100 blocks, and once with
+`(key only)` for events from any contract over 1000 blocks. After a warmup each
+method is measured for `--rpc-seconds` (30) with one client, which gives plain
+latency, then as long with one client per logical CPU at once, which gives
+throughput. A request without a JSON-RPC result counts as an error, and the
+report marks a method with errors as invalid. The report compares every binary
+with the first one, the baseline. A node that exits during the load stops the
+run.
+
+The first binary builds the requests from blocks of the database, picked
+with `--rpc-seed` (1) from `--rpc-blocks FROM..TO` (a fixed range on mainnet
+and testnet, required on integration), plus some older blocks for the read
+methods. Only requests the node answers are kept. Old blocks don't change, so
+the same seed and range give the same requests on newer snapshots too. Every
+other binary must answer all of them before it's measured.
 
 ## Output
 
@@ -32,6 +50,8 @@ Each run creates a new directory in `--output-dir`, named after its start time a
     and CPU platform, since VMs of the same type can get different CPUs
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
+- `<label>-rpc.log` holds the output of each node, with `--db`.
+- `corpus/<method>.json` holds the requests of each RPC method.
 
 ## Running on GCP
 
