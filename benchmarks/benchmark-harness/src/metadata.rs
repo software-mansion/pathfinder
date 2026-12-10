@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -42,9 +42,6 @@ pub struct RunMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BinaryMetadata {
     pub label: String,
-    pub path: PathBuf,
-    #[serde(rename = "ref")]
-    pub git_ref: Option<String>,
     /// Full commit SHA, from `--context <label>.commit=...`.
     pub commit: Option<String>,
 }
@@ -79,7 +76,7 @@ impl RunMetadata {
         let started_at = OffsetDateTime::now_utc();
         let binaries = binaries
             .iter()
-            .map(|binary| BinaryMetadata::new(&binary.label, &binary.path, &context))
+            .map(|binary| BinaryMetadata::new(&binary.label, &context))
             .collect();
 
         Ok(Self {
@@ -110,11 +107,9 @@ impl RunMetadata {
 }
 
 impl BinaryMetadata {
-    fn new(label: &str, path: &Path, context: &BTreeMap<String, String>) -> Self {
+    fn new(label: &str, context: &BTreeMap<String, String>) -> Self {
         Self {
             label: label.to_string(),
-            path: path.to_path_buf(),
-            git_ref: context.get(&format!("{label}.ref")).cloned(),
             commit: context.get(&format!("{label}.commit")).cloned(),
         }
     }
@@ -189,6 +184,8 @@ fn last_segment(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -201,14 +198,11 @@ mod tests {
     }
 
     #[test]
-    fn collects_binary_ref_and_commit() {
+    fn collects_binary_commit() {
         let dir = std::env::temp_dir().join(format!("bench-meta-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        let context = BTreeMap::from([
-            ("old.ref".to_string(), "v0.24.3".to_string()),
-            ("old.commit".to_string(), "abc123".to_string()),
-        ]);
+        let context = BTreeMap::from([("old.commit".to_string(), "abc123".to_string())]);
         let mut meta = RunMetadata::collect(
             &[Binary {
                 label: "old".into(),
@@ -221,7 +215,6 @@ mod tests {
         meta.write(&dir).unwrap();
 
         let binary = &meta.binaries[0];
-        assert_eq!(binary.git_ref.as_deref(), Some("v0.24.3"));
         assert_eq!(binary.commit.as_deref(), Some("abc123"));
 
         let written: RunMetadata =

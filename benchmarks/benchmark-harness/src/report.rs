@@ -42,16 +42,10 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
     let binaries = m.binaries.iter().map(|binary| {
         [
             binary.label.clone(),
-            or_dash(binary.git_ref.as_deref()),
             binary.commit.as_deref().map_or("-".into(), code),
-            code(&binary.path.display().to_string()),
         ]
     });
-    section(
-        out,
-        "Binaries",
-        &table(["Label", "Ref", "Commit", "Path"], binaries),
-    )?;
+    section(out, "Binaries", &table(["Label", "Commit"], binaries))?;
 
     let machine = &m.machine;
     let mut rows = vec![
@@ -123,14 +117,9 @@ fn or_unknown(value: Option<&str>) -> String {
     value.unwrap_or("unknown").to_string()
 }
 
-fn or_dash(value: Option<&str>) -> String {
-    value.unwrap_or("-").to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
 
     use time::macros::datetime;
 
@@ -147,8 +136,6 @@ mod tests {
             context: BTreeMap::from([("run_url".into(), "https://example.com".into())]),
             binaries: vec![BinaryMetadata {
                 label: "main".into(),
-                path: PathBuf::from("/bin/pathfinder"),
-                git_ref: Some("main".into()),
                 commit: Some("0123abcd".into()),
             }],
             machine: Machine {
@@ -174,7 +161,7 @@ mod tests {
 
         assert!(report.contains("| Started | 2026-12-04T14:48:20Z |"));
         assert!(report.contains("| Duration | 3.0 s |"));
-        assert!(report.contains("| main | main | `0123abcd` | `/bin/pathfinder` |"));
+        assert!(report.contains("| main | `0123abcd` |"));
         assert!(report.contains("| GCP machine type | c4-standard-16 |"));
         assert!(report.contains("| run_url | https://example.com |"));
     }
