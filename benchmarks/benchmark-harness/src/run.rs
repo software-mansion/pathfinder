@@ -7,7 +7,7 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::metadata::RunMetadata;
-use crate::node::StarknetNetwork;
+use crate::node::{Database, StarknetNetwork};
 use crate::report;
 
 #[derive(Args, Debug, Clone)]
@@ -79,14 +79,18 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
 }
 
 /// The database and the Ethereum endpoint to start the nodes with.
-fn resolve_db<'a>(db: &'a Path, args: &'a RunArgs) -> Result<(&'a Path, &'a str)> {
-    ensure!(db.is_file(), "database {} not found", db.display());
+fn resolve_db<'a>(path: &'a Path, args: &'a RunArgs) -> Result<Database<'a>> {
+    ensure!(path.is_file(), "database {} not found", path.display());
     let ethereum_url = args
         .ethereum_url
         .as_deref()
         .or(args.starknet_network.default_ethereum_url())
         .context("--ethereum-url is required for this network")?;
-    Ok((db, ethereum_url))
+    Ok(Database {
+        path,
+        starknet_network: args.starknet_network,
+        ethereum_url,
+    })
 }
 
 /// Parse `--binary LABEL=PATH`, e.g. `v0.24.3=./target/release/pathfinder`.
