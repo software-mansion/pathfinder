@@ -41,7 +41,8 @@ latency, then as long with one client per logical CPU at once, which gives
 throughput. A request without a JSON-RPC result counts as an error, and the
 report marks a method with errors as invalid. The report compares every binary
 with the first one, the baseline. A node that exits during the load stops the
-run.
+run. Nodes keep no traces in memory (`--rpc.block-trace-cache-size 1`), so the
+trace methods execute the transactions instead of reading the cache.
 
 The first binary builds the requests from blocks of the database, picked
 with `--rpc-seed` (1) from `--rpc-blocks FROM..TO` (a fixed range on mainnet

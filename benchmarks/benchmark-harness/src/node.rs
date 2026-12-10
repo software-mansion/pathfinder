@@ -149,6 +149,9 @@ impl Node {
             .args(["--sync.enable", "false"])
             .args(["--monitor-address", &addresses.monitor.to_string()])
             .args(["--http-rpc", &addresses.rpc.to_string()])
+            // Otherwise traces of the few blocks the requests use stay cached,
+            // and tracing them measures only the cache.
+            .args(["--rpc.block-trace-cache-size", "1"])
             .args(["--ethereum.url", db.ethereum_url])
             .stdout(log.try_clone()?)
             .stderr(log)
