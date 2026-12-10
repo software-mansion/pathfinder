@@ -108,10 +108,14 @@ fn build(
         } else {
             range_blocks
         };
-        let Some(params) = blocks
-            .choose(rng)
-            .and_then(|block| params(method, block).choose(rng).cloned())
-        else {
+        let Some(block) = blocks.choose(rng) else {
+            continue;
+        };
+        // State updates list storage and nonces in a different order on each
+        // start of the node, so the pick goes by a fixed order.
+        let mut options = params(method, block);
+        options.sort_by_cached_key(Value::to_string);
+        let Some(params) = options.choose(rng).cloned() else {
             continue;
         };
         let body =
