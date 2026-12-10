@@ -167,7 +167,7 @@ jobs:
             labels+="$label "
             cp "$dir/pathfinder" "bundle/bin/$index"
             args+=(--binary "$label=bin/$index")
-            args+=(--context "$label.ref=$ref" --context "$label.commit=$(cat "$dir/commit")")
+            args+=(--context "$label.commit=$(cat "$dir/commit")")
           done
 
           {
