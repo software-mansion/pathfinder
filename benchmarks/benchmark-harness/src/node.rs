@@ -16,7 +16,7 @@ const MONITOR_ADDRESS: &str = "127.0.0.1:9090";
 const RPC_ADDRESS: &str = "127.0.0.1:9545";
 /// Pathfinder waits up to 10 s for its tasks, then saves state and closes
 /// the database.
-const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Starknet network of the database, named like Pathfinder's `--network`.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -175,6 +175,15 @@ impl Node {
                 return Ok(self.started.elapsed());
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Fails if the process has exited, e.g. after a crash under load or a
+    /// Ctrl+C in the terminal, which stops the node too.
+    pub fn ensure_running(&mut self) -> Result<()> {
+        match self.child.try_wait()? {
+            Some(status) => bail!("exited: {status}"),
+            None => Ok(()),
         }
     }
 

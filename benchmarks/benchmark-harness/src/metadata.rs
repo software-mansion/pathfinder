@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
 use crate::node::Startup;
+use crate::rpc::RpcResults;
 use crate::run::Binary;
 
 /// Version of the `metadata.json` format.
@@ -39,6 +40,7 @@ pub struct RunMetadata {
     pub machine: Machine,
     /// One entry per binary, when the run has a database.
     pub startup: Vec<Startup>,
+    pub rpc: Option<RpcResults>,
 }
 
 /// One measured Pathfinder binary.
@@ -92,6 +94,7 @@ impl RunMetadata {
             binaries,
             machine: Machine::collect()?,
             startup: vec![],
+            rpc: None,
         })
     }
 
