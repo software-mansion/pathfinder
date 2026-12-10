@@ -28,9 +28,8 @@ pub struct RunArgs {
     pub output_dir: Option<PathBuf>,
 
     /// Extra information to record in the metadata, as `KEY=VALUE`, e.g.
-    /// `run_url=https://...`. Repeat the flag for each pair. The keys
-    /// `<label>.ref` and `<label>.commit` fill in the git ref and commit of
-    /// the binary with that label.
+    /// `run_url=https://...`. Repeat the flag for each pair. The key
+    /// `<label>.commit` fills in the commit of the binary with that label.
     #[arg(long = "context", value_name = "KEY=VALUE", value_parser = parse_context)]
     pub context: Vec<(String, String)>,
 }

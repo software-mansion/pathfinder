@@ -10,16 +10,13 @@
 bench run \
   --binary my-feature=/path/to/my-feature-binary \
   --binary main=/path/to/main-binary \
-  --context my-feature.ref=my-feature \
   --context my-feature.commit=$(git rev-parse my-feature) \
-  --context main.ref=main \
-  --context main.commit=$(git rev-parse main) \
+  --context main.commit=$(git rev-parse main)
 ```
 
 - `--binary LABEL=PATH`: a binary to measure. Repeat for each binary. Labels must be unique.
-- `--context KEY=VALUE`: extra information to record. Repeatable. The keys
-  `<label>.ref` and `<label>.commit` set the git ref and commit of the binary
-  with that label.
+- `--context KEY=VALUE`: extra information to record. Repeatable. The key
+  `<label>.commit` sets the commit of the binary with that label.
 - `--output-dir DIR`: where to create the run directory. Defaults to
   `benchmarks/runs`.
 
