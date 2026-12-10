@@ -6,7 +6,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use benchmark_harness::node::{Node, StarknetNetwork};
+use benchmark_harness::node::{Addresses, Database, Node, StarknetNetwork};
 use rustix::process::{test_kill_process, Pid};
 
 type Test = fn(&Path);
@@ -33,7 +33,7 @@ fn main() {
 }
 
 fn starts_and_stops(dir: &Path) {
-    let mut node = start(dir, "ok", free_port()).unwrap();
+    let mut node = start(dir, "ok").unwrap();
     node.wait_until_ready().unwrap();
     node.stop(Duration::from_secs(5)).unwrap();
     // The fake writes a 5 byte WAL.
@@ -42,14 +42,14 @@ fn starts_and_stops(dir: &Path) {
 }
 
 fn fails_when_the_node_exits(dir: &Path) {
-    let mut node = start(dir, "exit", free_port()).unwrap();
+    let mut node = start(dir, "exit").unwrap();
     let err = node.wait_until_ready().unwrap_err();
     assert!(err.to_string().contains("exited"), "{err}");
     assert_cleaned_up(node);
 }
 
 fn kills_a_node_ignoring_sigterm(dir: &Path) {
-    let mut node = start(dir, "ignore-term", free_port()).unwrap();
+    let mut node = start(dir, "ignore-term").unwrap();
     node.wait_until_ready().unwrap();
     let err = node.stop(Duration::from_millis(500)).unwrap_err();
     assert!(err.to_string().contains("killed"), "{err}");
@@ -58,21 +58,41 @@ fn kills_a_node_ignoring_sigterm(dir: &Path) {
 
 fn refuses_a_busy_port(dir: &Path) {
     let busy = TcpListener::bind("127.0.0.1:0").unwrap();
-    let err = start(dir, "ok", busy.local_addr().unwrap()).err().unwrap();
+    let err = start_with(
+        dir,
+        "ok",
+        Addresses {
+            monitor: free_port(),
+            rpc: busy.local_addr().unwrap(),
+        },
+    )
+    .err()
+    .unwrap();
     assert!(err.to_string().contains("in use"), "{err}");
     assert!(!data_dir(dir).exists());
 }
 
-fn start(dir: &Path, mode: &str, monitor: SocketAddr) -> anyhow::Result<Node> {
+fn start(dir: &Path, mode: &str) -> anyhow::Result<Node> {
+    let addresses = Addresses {
+        monitor: free_port(),
+        rpc: free_port(),
+    };
+    start_with(dir, mode, addresses)
+}
+
+fn start_with(dir: &Path, mode: &str, addresses: Addresses) -> anyhow::Result<Node> {
     // The child inherits it.
     std::env::set_var("FAKE_NODE", mode);
+    let db = Database {
+        path: &dir.join("source.sqlite"),
+        starknet_network: StarknetNetwork::Mainnet,
+        ethereum_url: "ws://unused",
+    };
     Node::start(
         &std::env::current_exe().unwrap(),
-        &dir.join("source.sqlite"),
+        &db,
         data_dir(dir),
-        StarknetNetwork::Mainnet,
-        "ws://unused",
-        monitor,
+        addresses,
         &dir.join("node.log"),
     )
 }
