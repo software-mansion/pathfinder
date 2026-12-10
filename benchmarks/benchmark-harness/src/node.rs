@@ -104,6 +104,9 @@ impl Node {
             .args(["--sync.enable", "false"])
             .args(["--monitor-address", &addresses.monitor.to_string()])
             .args(["--http-rpc", &addresses.rpc.to_string()])
+            // Otherwise traces of the few blocks the requests use stay cached,
+            // and tracing them measures only the cache.
+            .args(["--rpc.block-trace-cache-size", "1"])
             // Not an argument, so an API key in the URL doesn't show in `ps`.
             .env("PATHFINDER_ETHEREUM_API_URL", db.ethereum_url)
             .stdout(log.try_clone()?)
