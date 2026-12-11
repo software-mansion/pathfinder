@@ -54,7 +54,7 @@ pub struct RunArgs {
         long,
         value_enum,
         value_delimiter = ',',
-        default_value = "table-sizes,db-growth,rpc"
+        default_value = "table-sizes,table-growth,rpc"
     )]
     pub scenarios: Vec<Scenario>,
 
@@ -68,7 +68,7 @@ pub enum Scenario {
     /// migrations included.
     TableSizes,
     /// How much each table and index grows per new block.
-    DbGrowth,
+    TableGrowth,
     /// Latency and throughput of RPC methods.
     Rpc,
 }
@@ -102,9 +102,15 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let mut outcome = Ok(());
     if let Some(db) = &db {
         let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
-        let growth = args.scenarios.contains(&Scenario::DbGrowth);
-        if table_sizes || growth {
-            metadata.db_size = Some(db_size::run(&binaries, db, table_sizes, growth, &run_dir)?);
+        let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
+        if table_sizes || table_growth {
+            metadata.db_size = Some(db_size::run(
+                &binaries,
+                db,
+                table_sizes,
+                table_growth,
+                &run_dir,
+            )?);
         }
         if let Some(settings) = rpc {
             let mut results = Vec::new();

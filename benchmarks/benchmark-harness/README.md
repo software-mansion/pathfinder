@@ -25,11 +25,11 @@ data as in the snapshot. The harness tells them apart by the schema revision
 Pathfinder keeps in the database, and reads the sizes with SQLite's `dbstat`,
 which reads the whole file.
 
-`db-growth` reports how much each table and index grows per 1000 new blocks.
-Each binary syncs 2000 blocks after the end of the
-database from the public feeder gateway of its network, which shows how it
-writes new data, e.g. a new format for new transactions only. The node keeps
-going until it's stopped, so it syncs a few more.
+`table-growth` reports how much each table and index grows per 1000 new
+blocks. Each binary syncs 2000 blocks after the end of the database from the
+public feeder gateway of its network, which shows how it writes new data, e.g.
+a new format for new transactions only. The node keeps going until it's
+stopped, so it syncs a few more.
 
 Both compare every binary with the first one, the baseline.
 
@@ -64,8 +64,8 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - the results of each scenario that ran
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
-- `<label>-db.log` and `<label>-rpc.log` hold the output of each node, with
-  `--db`.
+- `<label>-db.log`, `<label>-table-growth.log` and `<label>-rpc.log` hold the
+  output of each node, with `--db`.
 - `corpus/<method>.json` holds the requests of each RPC method.
 
 ## Running on GCP

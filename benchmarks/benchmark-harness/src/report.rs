@@ -222,12 +222,12 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
 
-    let labels: Vec<&str> = m.builds.iter().map(|build| build.label.as_str()).collect();
     if let Some(db_size) = &m.db_size {
-        section(out, "Database", &db_size::section(db_size, &labels))?;
+        section(out, "Database", &db_size::section(db_size))?;
     }
     if let Some(rpc) = &m.rpc {
-        section(out, "RPC", &rpc_section(rpc, labels))?;
+        let labels = m.builds.iter().map(|build| build.label.as_str());
+        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
     }
     Ok(())
 }
