@@ -33,6 +33,7 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 rand = { version = "0.9", default-features = false, features = ["alloc"] }
 rand_chacha = "0.9"
 strum = { version = "0.28", features = ["derive"] }
+rusqlite = { version = "0.39", features = ["bundled"] }
 
 [dev-dependencies]
 libc = "0.2"

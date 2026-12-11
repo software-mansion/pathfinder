@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::RpcArgs;
-use crate::{node, report, rpc};
+use crate::{db_size, node, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -50,7 +50,12 @@ pub struct RunArgs {
     pub ethereum_url: Option<String>,
 
     /// Scenarios to run on the `--db` database, comma separated.
-    #[arg(long, value_enum, value_delimiter = ',', default_value = "startup,rpc")]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "startup,table-sizes,db-growth,rpc"
+    )]
     pub scenarios: Vec<Scenario>,
 
     #[command(flatten)]
@@ -61,6 +66,11 @@ pub struct RunArgs {
 pub enum Scenario {
     /// Time until each node is ready, migration included.
     Startup,
+    /// Size of each table and index once a binary has opened the database,
+    /// migrations included.
+    TableSizes,
+    /// How much each table and index grows per new block.
+    DbGrowth,
     /// Latency and throughput of RPC methods.
     Rpc,
 }
@@ -102,6 +112,11 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
                 let startup = node::startup(binary, &db, &run_dir)?;
                 metadata.startup.push(startup);
             }
+        }
+        let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
+        let growth = args.scenarios.contains(&Scenario::DbGrowth);
+        if table_sizes || growth {
+            metadata.db_size = Some(db_size::run(&binaries, &db, table_sizes, growth, &run_dir)?);
         }
         if let Some(settings) = rpc {
             metadata.rpc = Some(rpc::run(&binaries, &db, settings, &run_dir)?);
