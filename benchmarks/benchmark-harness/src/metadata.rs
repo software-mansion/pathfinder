@@ -199,8 +199,7 @@ mod tests {
 
     #[test]
     fn collects_binary_commit() {
-        let dir = std::env::temp_dir().join(format!("bench-meta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = tempfile::tempdir().unwrap();
 
         let context = BTreeMap::from([("old.commit".to_string(), "abc123".to_string())]);
         let mut meta = RunMetadata::collect(
@@ -212,16 +211,16 @@ mod tests {
         )
         .unwrap();
         meta.finish();
-        meta.write(&dir).unwrap();
+        meta.write(dir.path()).unwrap();
 
         let binary = &meta.binaries[0];
         assert_eq!(binary.commit.as_deref(), Some("abc123"));
 
-        let written: RunMetadata =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("metadata.json")).unwrap())
-                .unwrap();
+        let written: RunMetadata = serde_json::from_str(
+            &std::fs::read_to_string(dir.path().join("metadata.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(written.schema_version, SCHEMA_VERSION);
         assert!(written.duration_s.is_some());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

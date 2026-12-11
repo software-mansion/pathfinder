@@ -209,10 +209,10 @@ mod tests {
 
     #[test]
     fn create_run_dir_refuses_to_overwrite() {
-        let output_dir = std::env::temp_dir().join(format!("bench-run-dir-{}", std::process::id()));
-        let run_dir = create_run_dir(&output_dir, "run").unwrap();
+        let output_dir = tempfile::tempdir().unwrap();
+        let output_dir = output_dir.path();
+        let run_dir = create_run_dir(output_dir, "run").unwrap();
         assert!(run_dir.is_dir());
-        assert!(create_run_dir(&output_dir, "run").is_err());
-        std::fs::remove_dir_all(&output_dir).unwrap();
+        assert!(create_run_dir(output_dir, "run").is_err());
     }
 }
