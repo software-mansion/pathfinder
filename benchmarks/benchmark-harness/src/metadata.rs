@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::node::Startup;
 use crate::run::Binary;
 
 /// Version of the `metadata.json` format.
@@ -36,6 +37,8 @@ pub struct RunMetadata {
     pub context: BTreeMap<String, String>,
     pub binaries: Vec<BinaryMetadata>,
     pub machine: Machine,
+    /// One entry per binary, when the run has a database.
+    pub startup: Vec<Startup>,
 }
 
 /// One measured Pathfinder binary.
@@ -88,6 +91,7 @@ impl RunMetadata {
             context,
             binaries,
             machine: Machine::collect()?,
+            startup: vec![],
         })
     }
 

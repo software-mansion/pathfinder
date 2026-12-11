@@ -12,13 +12,32 @@ on:
         required: true
         default: n2-standard-4
         type: string
+      starknet_network:
+        description: Starknet network
+        required: true
+        default: mainnet
+        type: choice
+        options:
+          - mainnet
+          - sepolia-testnet
+          - sepolia-integration
+      ethereum_url:
+        description: Ethereum WebSocket endpoint. Defaults to a public one, except for sepolia-integration
+        required: false
+        type: string
+  # TODO: lets us test on testnet before the workflow is on main. Remove before merging.
+  # Measures v0.24.3 twice to see the noise. Both use one cached binary.
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - benchmarks/**
 
 permissions:
   contents: read
 
 # A new run of the same refs cancels the old one. Deleting the VM still runs.
 concurrency:
-  group: benchmark-${{ inputs.refs }}
+  group: benchmark-${{ inputs.refs || github.head_ref }}
   cancel-in-progress: true
 
 env:
@@ -34,7 +53,7 @@ jobs:
     steps:
       - id: refs
         env:
-          REFS: ${{ inputs.refs }}
+          REFS: ${{ inputs.refs || 'v0.24.3 v0.24.3' }}
         run: |
           echo "refs=$(jq -cn --arg refs "$REFS" \
             '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
@@ -98,7 +117,7 @@ jobs:
     # Only this environment may use the GCP service account, and its runs
     # need an approval.
     environment: benchmark
-    timeout-minutes: 60
+    timeout-minutes: 300
     permissions:
       contents: read
       id-token: write
@@ -118,9 +137,10 @@ jobs:
       # Created first, so it boots while the harness builds.
       # --threads-per-core=1 turns off SMT, a big source of noise.
       # --max-run-duration deletes the VM even if this job can't.
+      # The database goes on 4 local SSDs (1.5 TB).
       - name: Create VM
         env:
-          MACHINE_TYPE: ${{ inputs.machine_type }}
+          MACHINE_TYPE: ${{ inputs.machine_type || 'n2-standard-4' }}
           SERVICE_ACCOUNT: ${{ vars.BENCHMARK_GCP_SERVICE_ACCOUNT }}
         run: |
           gcloud compute instances create "$VM_NAME" \
@@ -131,7 +151,9 @@ jobs:
             --subnet=pathfinder-bench-subnet \
             --metadata=enable-oslogin=TRUE \
             --no-service-account --no-scopes \
-            --max-run-duration=3h \
+            --local-ssd=interface=NVME --local-ssd=interface=NVME \
+            --local-ssd=interface=NVME --local-ssd=interface=NVME \
+            --max-run-duration=6h \
             --instance-termination-action=DELETE
           # SSH access to this VM only, gone with the VM.
           gcloud compute instances add-iam-policy-binding "$VM_NAME" --format=none \
@@ -150,12 +172,32 @@ jobs:
           merge-multiple: true
 
       - name: Prepare bundle
+        env:
+          STARKNET_NETWORK: ${{ inputs.starknet_network || 'sepolia-testnet' }}
+          ETHEREUM_URL: ${{ inputs.ethereum_url }}
         run: |
           mkdir -p bundle/bin
-          cp benchmarks/benchmark-harness/target/release/bench bundle/
+          cp benchmarks/benchmark-harness/target/release/bench benchmarks/gcp/prepare-db.sh bundle/
 
-          args=(./bench run --output-dir runs)
+          # Snapshots name the networks the other way around.
+          case $STARKNET_NETWORK in
+            mainnet) snapshot=mainnet ;;
+            sepolia-testnet) snapshot=testnet-sepolia ;;
+            sepolia-integration) snapshot=integration-sepolia ;;
+          esac
+          # The latest one redirects to .../snapshots/<date>/<network>/...
+          date=$(curl -fsSI "https://rpc.pathfinder.swmansion.com/snapshots/latest/$snapshot" |
+            grep -i '^location:' | cut -d/ -f6)
+          [[ $date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "Bad snapshot date: $date"; exit 1; }
+          echo "SNAPSHOT_URL=https://storage.googleapis.com/pathfinder-snapshots/snapshots/$date/$snapshot/snapshot.sqlite.zst" >> "$GITHUB_ENV"
+          echo "DB=/data/$snapshot.sqlite" >> "$GITHUB_ENV"
+
+          args=(./bench run --output-dir runs --db "/data/$snapshot.sqlite" --starknet-network "$STARKNET_NETWORK")
+          if [[ -n $ETHEREUM_URL ]]; then
+            args+=(--ethereum-url "$ETHEREUM_URL")
+          fi
           args+=(--context "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          args+=(--context "starknet_network=$STARKNET_NETWORK" --context "snapshot=$date")
           # In the order the refs were given.
           labels=" "
           for dir in $(ls -d artifacts/* | sort -t/ -k2 -n); do
@@ -184,17 +226,21 @@ jobs:
       - name: Wait for VM
         run: |
           for _ in $(seq 30); do
-            gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true 2>/dev/null && exit 0
+            gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=6h --command=true 2>/dev/null && exit 0
             sleep 10
           done
           # Once more, to show the error.
-          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=6h --command=true
 
-      - name: Run benchmark
+      - name: Prepare database
         run: |
           gcloud compute scp --tunnel-through-iap bundle.tar.gz "$VM_NAME:~/"
           gcloud compute ssh "$VM_NAME" --tunnel-through-iap \
-            --command='mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/run.sh'
+            --command="mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/prepare-db.sh $SNAPSHOT_URL $DB"
+
+      - name: Run benchmark
+        run: |
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --command='bash bench/run.sh'
           gcloud compute scp --tunnel-through-iap --recurse "$VM_NAME:~/bench/runs" .
           cat runs/*/report.md >> "$GITHUB_STEP_SUMMARY"
 

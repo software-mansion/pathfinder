@@ -11,6 +11,8 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::metadata::RunMetadata;
 
+const GIB: f64 = (1u64 << 30) as f64;
+
 /// Write `report.md` into the run directory.
 pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
     let path = run_dir.join("report.md");
@@ -82,6 +84,21 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
             .map(|(key, value)| [key.clone(), value.clone()]);
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
+
+    if !m.startup.is_empty() {
+        let startup = m.startup.iter().map(|startup| {
+            [
+                startup.label.clone(),
+                format!("{:.1} s", startup.ready_s),
+                format!("{:.1} GiB", startup.db_size_bytes as f64 / GIB),
+            ]
+        });
+        section(
+            out,
+            "Startup",
+            &table(["Label", "Ready after", "DB size"], startup),
+        )?;
+    }
     Ok(())
 }
 
@@ -125,6 +142,7 @@ mod tests {
 
     use super::*;
     use crate::metadata::{BinaryMetadata, Gcp, Machine, SCHEMA_VERSION};
+    use crate::node::Startup;
 
     fn metadata(gcp: Option<Gcp>) -> RunMetadata {
         RunMetadata {
@@ -148,6 +166,7 @@ mod tests {
                 memory_total_mb: 61440,
                 gcp,
             },
+            startup: vec![],
         }
     }
 
@@ -164,6 +183,18 @@ mod tests {
         assert!(report.contains("| main | `0123abcd` |"));
         assert!(report.contains("| GCP machine type | c4-standard-16 |"));
         assert!(report.contains("| run_url | https://example.com |"));
+        assert!(!report.contains("## Startup"));
+    }
+
+    #[test]
+    fn renders_startup() {
+        let mut metadata = metadata(None);
+        metadata.startup = vec![Startup {
+            label: "main".into(),
+            ready_s: 42.25,
+            db_size_bytes: 3 << 29,
+        }];
+        assert!(normalize(&render(&metadata)).contains("| main | 42.2 s | 1.5 GiB |"));
     }
 
     #[test]

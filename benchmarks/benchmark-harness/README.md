@@ -19,6 +19,17 @@ bench run \
   `<label>.commit` sets the commit of the binary with that label.
 - `--output-dir DIR`: where to create the run directory. Defaults to
   `benchmarks/runs`.
+- `--db PATH`: a database, e.g. an unpacked
+  [snapshot](https://rpc.pathfinder.swmansion.com/snapshots/latest). Each
+  binary starts on its own copy with sync off, which also migrates it. The
+  report shows how long until it was ready and the database size. The
+  snapshot must not be newer than the oldest binary.
+- `--starknet-network NETWORK`: Starknet network of the database: `mainnet` (default),
+  `sepolia-testnet` or `sepolia-integration`.
+- `--ethereum-url URL`: Ethereum endpoint for the nodes. Defaults to
+  `wss://ethereum-rpc.publicnode.com` on mainnet and
+  `wss://ethereum-sepolia-rpc.publicnode.com` on testnet. Required on
+  integration.
 
 ## Output
 
@@ -27,6 +38,7 @@ Each run gets its own directory, named after its start time and the binary label
 - `metadata.json`: timestamps, harness commit, binaries, context and the
   machine (OS, CPU, memory, and the GCP machine type and zone when run on GCP).
 - `report.md`: the same as Markdown tables.
+- `<label>.log`: output of each node, with `--db`.
 
 ## Running on GCP
 
@@ -36,7 +48,11 @@ GCP VM. Results are uploaded as an artifact.
 ```sh
 gh workflow run benchmark.yml -f refs=main
 gh workflow run benchmark.yml -f refs="main v0.24.3"
+gh workflow run benchmark.yml -f refs=main -f starknet_network=sepolia-integration -f ethereum_url=wss://...
 ```
+
+The VM gets 4 local SSDs in RAID 0, and the latest snapshot of the chosen Starknet
+network is unpacked there before the run. Its date goes into the run context.
 
 It needs:
 
