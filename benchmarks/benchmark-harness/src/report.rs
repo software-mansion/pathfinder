@@ -104,16 +104,12 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         )?;
     }
 
-    let labels: Vec<&str> = m
-        .binaries
-        .iter()
-        .map(|binary| binary.label.as_str())
-        .collect();
     if let Some(db_size) = &m.db_size {
-        section(out, "Database", &db_size::section(db_size, &labels))?;
+        section(out, "Database", &db_size::section(db_size))?;
     }
     if let Some(rpc) = &m.rpc {
-        section(out, "RPC", &rpc_section(rpc, labels))?;
+        let labels = m.binaries.iter().map(|binary| binary.label.as_str());
+        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
     }
     Ok(())
 }

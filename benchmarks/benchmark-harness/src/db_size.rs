@@ -2,7 +2,6 @@
 //! binary has opened it, which shows what its migrations do, and how much each
 //! one grows per new block, which shows how it writes new data.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::node::{self, Database, Node};
 use crate::run::{sanitize_label, Binary};
 
-/// Blocks each binary syncs for `db-growth`.
+/// Blocks each binary syncs for `table-growth`.
 pub const GROWTH_BLOCKS: u64 = 2000;
 /// Longest a node may take to sync them.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -22,9 +21,9 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbSizeResults {
     /// Schema revision of the database the binaries start on.
-    pub revision: i64,
-    /// Its last block.
-    pub head: u64,
+    pub db_revision: i64,
+    /// Its latest block.
+    pub latest_block: u64,
     pub binaries: Vec<BinaryDbSize>,
 }
 
@@ -37,8 +36,8 @@ pub struct BinaryDbSize {
     pub revision: i64,
     /// Sizes of the existing data, as the binary left it, if `table-sizes`
     /// ran.
-    pub existing: Option<Sizes>,
-    pub growth: Option<Growth>,
+    pub table_sizes: Option<Sizes>,
+    pub table_growth: Option<Growth>,
 }
 
 /// How much the database grew while a binary synced new blocks.
@@ -72,6 +71,14 @@ pub struct ObjectSize {
 }
 
 impl Sizes {
+    /// The size of the table or index `name`, if there is one.
+    pub fn get(&self, name: &str) -> Option<i64> {
+        self.objects
+            .iter()
+            .find(|object| object.name == name)
+            .map(|object| object.bytes)
+    }
+
     /// What the tables and indexes take, without the free pages.
     pub fn used_bytes(&self) -> i64 {
         self.objects.iter().map(|object| object.bytes).sum()
@@ -79,20 +86,11 @@ impl Sizes {
 
     /// How much each size changed from `before`.
     fn minus(&self, before: &Self) -> Self {
-        let objects_before: BTreeMap<_, _> = before
-            .objects
-            .iter()
-            .map(|object| (object.name.as_str(), object.bytes))
-            .collect();
         let objects = self
             .objects
             .iter()
             .map(|object| ObjectSize {
-                bytes: object.bytes
-                    - objects_before
-                        .get(object.name.as_str())
-                        .copied()
-                        .unwrap_or(0),
+                bytes: object.bytes - before.get(&object.name).unwrap_or(0),
                 ..object.clone()
             })
             .collect();
@@ -105,17 +103,17 @@ impl Sizes {
 }
 
 /// Measure the existing data of every binary if `table_sizes`, and how the
-/// database grows per new block if `growth`.
+/// database grows per new block if `table_growth`.
 pub fn run(
     binaries: &[Binary],
     db: &Database<'_>,
     table_sizes: bool,
-    growth: bool,
+    table_growth: bool,
     run_dir: &Path,
 ) -> Result<DbSizeResults> {
-    let snapshot = open(db.path, true)?;
-    let revision = schema_revision(&snapshot)?;
-    let head = head(&snapshot)?;
+    let snapshot = open_immutable(db.path)?;
+    let db_revision = schema_revision(&snapshot)?;
+    let latest_block = latest_block(&snapshot)?;
     // Read only if a binary leaves the data as is, as it takes a while.
     let mut snapshot_sizes = None;
 
@@ -125,63 +123,63 @@ pub fn run(
         let log = |name: &str| run_dir.join(format!("{}-{name}.log", sanitize_label(label)));
 
         eprintln!("Opening the database with {label}");
-        let (mut node, _) = node::start(binary, db, &log("db"))?;
-        node.stop(node::STOP_TIMEOUT)?;
-        let copy = open(node.db_path(), false)?;
-        let binary_revision = schema_revision(&copy)?;
-        let existing = if binary_revision == revision {
-            match &snapshot_sizes {
-                Some(sizes) => Sizes::clone(sizes),
-                None => {
+        let (revision, sizes) = {
+            let (mut node, _) = node::start(binary, db, &log("db"))?;
+            node.stop(node::STOP_TIMEOUT)?;
+            let copy = open(node.db_path())?;
+            let revision = schema_revision(&copy)?;
+            let sizes = if revision == db_revision {
+                if snapshot_sizes.is_none() {
                     eprintln!("Reading the table sizes of the database");
-                    snapshot_sizes.insert(sizes(&snapshot)?).clone()
+                    snapshot_sizes = Some(sizes(&snapshot)?);
                 }
-            }
-        } else {
-            eprintln!("Reading the table sizes after {label} migrated the database");
-            sizes(&copy)?
+                snapshot_sizes.clone().unwrap()
+            } else {
+                eprintln!("Reading the table sizes after {label} migrated the database");
+                sizes(&copy)?
+            };
+            (revision, sizes)
         };
-        drop((copy, node));
 
-        let growth = growth
+        let growth = table_growth
             .then(|| {
                 eprintln!("Syncing {GROWTH_BLOCKS} blocks with {label}");
-                grow(binary, db, &log("db-growth"), head, &existing)
+                grow(binary, db, &log("table-growth"), latest_block, &sizes)
                     .with_context(|| format!("syncing with {label}"))
             })
             .transpose()?;
 
         results.push(BinaryDbSize {
             label: label.clone(),
-            revision: binary_revision,
-            existing: table_sizes.then_some(existing),
-            growth,
+            revision,
+            table_sizes: table_sizes.then_some(sizes),
+            table_growth: growth,
         });
     }
     Ok(DbSizeResults {
-        revision,
-        head,
+        db_revision,
+        latest_block,
         binaries: results,
     })
 }
 
-/// Sync `GROWTH_BLOCKS` blocks past `head` on a fresh copy, then compare the sizes
-/// with `existing`, the data before.
+/// Sync `GROWTH_BLOCKS` blocks past `from` on a fresh copy, then compare the
+/// sizes with `before`.
 fn grow(
     binary: &Binary,
     db: &Database<'_>,
     log: &Path,
-    head: u64,
-    existing: &Sizes,
+    from: u64,
+    before: &Sizes,
 ) -> Result<Growth> {
     let mut node = node::start_syncing(binary, db, log)?;
-    wait_for_block(&mut node, head + GROWTH_BLOCKS)
+    wait_for_block(&mut node, from + GROWTH_BLOCKS)
         .with_context(|| format!("see {}", log.display()))?;
     node.stop(node::STOP_TIMEOUT)?;
-    let copy = open(node.db_path(), false)?;
+    let copy = open(node.db_path())?;
     Ok(Growth {
-        blocks: self::head(&copy)? - head,
-        sizes: sizes(&copy)?.minus(existing),
+        blocks: latest_block(&copy)? - from,
+        sizes: sizes(&copy)?.minus(before),
     })
 }
 
@@ -191,7 +189,7 @@ fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
     loop {
         node.ensure_running()?;
         // Fails while the node migrates it.
-        let current = open(node.db_path(), false).and_then(|db| head(&db)).ok();
+        let current = open(node.db_path()).and_then(|db| latest_block(&db)).ok();
         if current >= Some(block) {
             return Ok(());
         }
@@ -203,40 +201,36 @@ fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
     }
 }
 
-/// `immutable` for the database the nodes start on, so that nothing is
-/// written next to it. A node's copy is opened as usual, since part of it may
-/// still be in the WAL.
-fn open(path: &Path, immutable: bool) -> Result<Connection> {
-    let db = if immutable {
-        Connection::open_with_flags(
-            format!("file:{}?immutable=1", path.display()),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )
-    } else {
-        Connection::open(path)
-    };
-    db.with_context(|| format!("opening {}", path.display()))
+/// A node's copy, after or while the node writes to it.
+fn open(path: &Path) -> Result<Connection> {
+    Connection::open(path).with_context(|| format!("opening {}", path.display()))
+}
+
+/// The database the nodes start on, so that nothing is written next to it.
+/// Not for a node's copy, as part of it may still be in the WAL.
+fn open_immutable(path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(
+        format!("file:{}?immutable=1", path.display()),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .with_context(|| format!("opening {}", path.display()))
 }
 
 /// The revision Pathfinder keeps in the database. Every migration raises it
 /// in the same transaction as its changes.
 fn schema_revision(db: &Connection) -> Result<i64> {
-    Ok(
-        db.query_row("SELECT user_version FROM pragma_user_version", [], |row| {
-            row.get(0)
-        })?,
-    )
+    Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
 }
 
-fn head(db: &Connection) -> Result<u64> {
-    let head: i64 = db
+fn latest_block(db: &Connection) -> Result<u64> {
+    let block: i64 = db
         .query_row(
             "SELECT number FROM block_headers ORDER BY number DESC LIMIT 1",
             [],
             |row| row.get(0),
         )
-        .context("reading the last block")?;
-    Ok(u64::try_from(head)?)
+        .context("reading the latest block")?;
+    Ok(u64::try_from(block)?)
 }
 
 /// Every table and index, from SQLite's `dbstat`, which reads the whole file.
@@ -256,13 +250,8 @@ fn sizes(db: &Connection) -> Result<Sizes> {
             })
         })?
         .collect::<Result<_, _>>()?;
-    let pragma = |name: &str| -> Result<i64> {
-        Ok(
-            db.query_row(&format!("SELECT * FROM pragma_{name}"), [], |row| {
-                row.get(0)
-            })?,
-        )
-    };
+    let pragma =
+        |name: &str| -> Result<i64> { Ok(db.pragma_query_value(None, name, |row| row.get(0))?) };
     let page_size = pragma("page_size")?;
     Ok(Sizes {
         objects,
@@ -290,9 +279,9 @@ mod tests {
         .unwrap();
         drop(db);
 
-        let db = open(&path, true).unwrap();
+        let db = open_immutable(&path).unwrap();
         assert_eq!(schema_revision(&db).unwrap(), 77);
-        assert_eq!(head(&db).unwrap(), 1000);
+        assert_eq!(latest_block(&db).unwrap(), 1000);
         let sizes = sizes(&db).unwrap();
         let object = |name: &str| sizes.objects.iter().find(|o| o.name == name).unwrap();
         assert!(object("block_headers").bytes > 500_000);

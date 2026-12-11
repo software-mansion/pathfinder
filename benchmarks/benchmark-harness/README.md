@@ -29,7 +29,7 @@ bench run \
   `wss://ethereum-sepolia-rpc.publicnode.com` on testnet. Required on
   integration.
 - `--scenarios LIST`: what to run on the database, comma separated. All of
-  `startup`, `table-sizes`, `db-growth` and `rpc` by default.
+  `startup`, `table-sizes`, `table-growth` and `rpc` by default.
 
 ### Database size
 
@@ -40,11 +40,11 @@ data as in the snapshot. The harness tells them apart by the schema revision
 Pathfinder keeps in the database, and reads the sizes with SQLite's `dbstat`,
 which reads the whole file.
 
-`db-growth` reports how much each table and index grows per 1000 new blocks.
-Each binary syncs 2000 blocks after the end of the
-database from the public feeder gateway of its network, which shows how it
-writes new data, e.g. a new format for new transactions only. The node keeps
-going until it's stopped, so it syncs a few more.
+`table-growth` reports how much each table and index grows per 1000 new
+blocks. Each binary syncs 2000 blocks after the end of the database from the
+public feeder gateway of its network, which shows how it writes new data, e.g.
+a new format for new transactions only. The node keeps going until it's
+stopped, so it syncs a few more.
 
 Both compare every binary with the first one, the baseline.
 
@@ -76,7 +76,7 @@ Each run gets its own directory, named after its start time and the binary label
 - `metadata.json`: timestamps, harness commit, binaries, context and the
   machine (OS, CPU, memory, and the GCP machine type and zone when run on GCP).
 - `report.md`: the same as Markdown tables.
-- `<label>.log`, `<label>-db.log`, `<label>-db-growth.log`, `<label>-rpc.log`:
+- `<label>.log`, `<label>-db.log`, `<label>-table-growth.log`, `<label>-rpc.log`:
   output of each node, with `--db`.
 - `corpus/<method>.json`: the requests of each RPC method.
 
