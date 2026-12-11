@@ -7,8 +7,9 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::metadata::RunMetadata;
-use crate::node::StarknetNetwork;
-use crate::{node, report};
+use crate::node::{Database, StarknetNetwork};
+use crate::rpc::RpcArgs;
+use crate::{node, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -47,6 +48,21 @@ pub struct RunArgs {
     /// `sepolia-integration`. Not recorded, since it may hold an API key.
     #[arg(long, value_name = "URL")]
     pub ethereum_url: Option<String>,
+
+    /// Scenarios to run on the `--db` database, comma separated.
+    #[arg(long, value_enum, value_delimiter = ',', default_value = "startup,rpc")]
+    pub scenarios: Vec<Scenario>,
+
+    #[command(flatten)]
+    pub rpc: RpcArgs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Scenario {
+    /// Time until each node is ready, migration included.
+    Startup,
+    /// Latency and throughput of RPC methods.
+    Rpc,
 }
 
 /// A binary to measure, from `--binary LABEL=PATH`.
@@ -67,20 +83,32 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
         .as_deref()
         .map(|db| resolve_db(db, args))
         .transpose()?;
+    let rpc = (db.is_some() && args.scenarios.contains(&Scenario::Rpc))
+        .then(|| args.rpc.resolve(args.starknet_network))
+        .transpose()?;
     let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, OffsetDateTime::now_utc()))?;
 
     let mut metadata = RunMetadata::collect(&binaries, context)?;
 
-    if let Some((db, ethereum_url)) = db {
-        for binary in &binaries {
-            eprintln!("Starting {} on a copy of {}", binary.label, db.display());
-            let startup = node::startup(binary, db, args.starknet_network, ethereum_url, &run_dir)?;
-            metadata.startup.push(startup);
+    if let Some(db) = db {
+        if args.scenarios.contains(&Scenario::Startup) {
+            for binary in &binaries {
+                eprintln!(
+                    "Starting {} on a copy of {}",
+                    binary.label,
+                    db.path.display()
+                );
+                let startup = node::startup(binary, &db, &run_dir)?;
+                metadata.startup.push(startup);
+            }
+        }
+        if let Some(settings) = rpc {
+            metadata.rpc = Some(rpc::run(&binaries, &db, settings, &run_dir)?);
         }
     }
 
-    // TODO: Run the other scenarios (RPC load, sync).
+    // TODO: Run the sync scenario.
 
     metadata.finish();
     metadata.write(&run_dir)?;
@@ -90,12 +118,16 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
 }
 
 /// The database and the Ethereum endpoint to start the nodes with.
-fn resolve_db<'a>(db: &'a Path, args: &'a RunArgs) -> Result<(&'a Path, &'a str)> {
-    ensure!(db.is_file(), "database {} not found", db.display());
+fn resolve_db<'a>(path: &'a Path, args: &'a RunArgs) -> Result<Database<'a>> {
+    ensure!(path.is_file(), "database {} not found", path.display());
     let ethereum_url = (args.ethereum_url.as_deref())
         .or(args.starknet_network.default_ethereum_url())
         .context("--ethereum-url is required for this network")?;
-    Ok((db, ethereum_url))
+    Ok(Database {
+        path,
+        starknet_network: args.starknet_network,
+        ethereum_url,
+    })
 }
 
 /// Parse `--binary LABEL=PATH`, e.g. `v0.24.3=./target/release/pathfinder`.

@@ -28,6 +28,11 @@ sysinfo = "0.40"
 ureq = { version = "3", default-features = false }
 rustix = { version = "1", features = ["process"] }
 tabled = { version = "0.22", default-features = false, features = ["std"] }
+goose = { version = "0.19", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+rand = { version = "0.9", default-features = false, features = ["alloc"] }
+rand_chacha = "0.9"
+strum = { version = "0.28", features = ["derive"] }
 
 [dev-dependencies]
 libc = "0.2"
