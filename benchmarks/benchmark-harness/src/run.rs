@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
-use crate::{report, rpc};
+use crate::{db_size, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -50,7 +50,12 @@ pub struct RunArgs {
     pub ethereum_url: Option<String>,
 
     /// Scenarios to run on the `--db` database, comma separated.
-    #[arg(long, value_enum, value_delimiter = ',', default_value = "rpc")]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "table-sizes,db-growth,rpc"
+    )]
     pub scenarios: Vec<Scenario>,
 
     #[command(flatten)]
@@ -59,6 +64,11 @@ pub struct RunArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Scenario {
+    /// Size of each table and index once a binary has opened the database,
+    /// migrations included.
+    TableSizes,
+    /// How much each table and index grows per new block.
+    DbGrowth,
     /// Latency and throughput of RPC methods.
     Rpc,
 }
@@ -90,10 +100,17 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
 
     // On an error, the results so far are still written.
     let mut outcome = Ok(());
-    if let (Some(db), Some(settings)) = (&db, rpc) {
-        let mut results = Vec::new();
-        outcome = rpc::run(&binaries, db, &settings, &run_dir, &mut results);
-        metadata.rpc = Some(RpcResults { settings, results });
+    if let Some(db) = &db {
+        let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
+        let growth = args.scenarios.contains(&Scenario::DbGrowth);
+        if table_sizes || growth {
+            metadata.db_size = Some(db_size::run(&binaries, db, table_sizes, growth, &run_dir)?);
+        }
+        if let Some(settings) = rpc {
+            let mut results = Vec::new();
+            outcome = rpc::run(&binaries, db, &settings, &run_dir, &mut results);
+            metadata.rpc = Some(RpcResults { settings, results });
+        }
     }
 
     // TODO: Run the sync scenario.

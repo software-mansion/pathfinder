@@ -74,6 +74,7 @@ pub struct Addresses {
 pub struct Node {
     child: Child,
     addresses: Addresses,
+    db: PathBuf,
     // Dropped after the process is stopped in `Drop for Node`.
     data_dir: DataDir,
 }
@@ -85,6 +86,7 @@ impl Node {
         data_dir: PathBuf,
         addresses: Addresses,
         log: &Path,
+        sync: bool,
     ) -> Result<Self> {
         // Otherwise a leftover node would answer for this one.
         for address in [addresses.monitor, addresses.rpc] {
@@ -101,7 +103,7 @@ impl Node {
             .arg("--data-directory")
             .arg(&data_dir.0)
             .args(["--network", db.starknet_network.name()])
-            .args(["--sync.enable", "false"])
+            .args(["--sync.enable", &sync.to_string()])
             .args(["--monitor-address", &addresses.monitor.to_string()])
             .args(["--http-rpc", &addresses.rpc.to_string()])
             // Otherwise traces of the few blocks the requests use stay cached,
@@ -117,6 +119,7 @@ impl Node {
         Ok(Self {
             child,
             addresses,
+            db: db_copy,
             data_dir,
         })
     }
@@ -168,6 +171,11 @@ impl Node {
         bail!("did not stop within {timeout:?}, killed it")
     }
 
+    /// This node's copy of the database.
+    pub fn db_path(&self) -> &Path {
+        &self.db
+    }
+
     /// Base URL of the HTTP RPC server.
     pub fn rpc_base_url(&self) -> String {
         format!("http://{}", self.addresses.rpc)
@@ -209,6 +217,16 @@ impl Drop for DataDir {
 /// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
 /// until it is ready.
 pub fn start(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
+    start_with(binary, db, log, false)
+}
+
+/// Like `start`, but the node syncs new blocks from the public feeder
+/// gateway of its network.
+pub fn start_syncing(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
+    start_with(binary, db, log, true)
+}
+
+fn start_with(binary: &Binary, db: &Database<'_>, log: &Path, sync: bool) -> Result<Node> {
     drop_page_cache();
     let data_dir = db
         .path
@@ -217,7 +235,7 @@ pub fn start(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
         monitor: MONITOR_ADDRESS.parse()?,
         rpc: RPC_ADDRESS.parse()?,
     };
-    let mut node = Node::spawn(&binary.path, db, data_dir, addresses, log)
+    let mut node = Node::spawn(&binary.path, db, data_dir, addresses, log, sync)
         .with_context(|| format!("starting {}", binary.label))?;
     node.wait_until_ready()
         .with_context(|| format!("{}, see {}", binary.label, log.display()))?;
