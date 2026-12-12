@@ -13,6 +13,8 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
+mod db_size;
+
 const GIB: f64 = (1u64 << 30) as f64;
 
 /// Write `report.md` into the run directory.
@@ -102,6 +104,9 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         )?;
     }
 
+    if let Some(db_size) = &m.db_size {
+        section(out, "Database", &db_size::section(db_size))?;
+    }
     if let Some(rpc) = &m.rpc {
         let labels = m.binaries.iter().map(|binary| binary.label.as_str());
         section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
@@ -272,11 +277,7 @@ impl<'a> RpcTable<'a> {
         methods: impl Iterator<Item = Method>,
         cell: impl Fn(Method, &'a str) -> String,
     ) -> String {
-        let header = self.labels.iter().enumerate().map(|(i, label)| match i {
-            0 if self.labels.len() > 1 => format!("{label} (baseline)"),
-            _ => label.to_string(),
-        });
-        let header = std::iter::once("Method".to_string()).chain(header);
+        let header = std::iter::once("Method".to_string()).chain(binary_labels(&self.labels));
         let rows = methods.map(|method| {
             let cells = self.labels.iter().map(|&label| cell(method, label));
             std::iter::once(method.to_string())
@@ -285,6 +286,18 @@ impl<'a> RpcTable<'a> {
         });
         table(header, rows)
     }
+}
+
+/// The labels, the first marked as the baseline if there are others.
+fn binary_labels(labels: &[&str]) -> Vec<String> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| match i {
+            0 if labels.len() > 1 => format!("{label} (baseline)"),
+            _ => label.to_string(),
+        })
+        .collect()
 }
 
 /// `value`, and how it changed from `baseline` if there is one.
@@ -368,6 +381,7 @@ mod tests {
             },
             startup: vec![],
             rpc: None,
+            db_size: None,
         }
     }
 

@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::db_size::DbSizeResults;
 use crate::node::Startup;
 use crate::rpc::RpcResults;
 use crate::run::Binary;
@@ -41,6 +42,7 @@ pub struct RunMetadata {
     /// One entry per binary, when the run has a database.
     pub startup: Vec<Startup>,
     pub rpc: Option<RpcResults>,
+    pub db_size: Option<DbSizeResults>,
 }
 
 /// One measured Pathfinder binary.
@@ -95,6 +97,7 @@ impl RunMetadata {
             machine: Machine::collect()?,
             startup: vec![],
             rpc: None,
+            db_size: None,
         })
     }
 

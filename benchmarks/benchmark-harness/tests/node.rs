@@ -94,6 +94,7 @@ fn start_with(dir: &Path, mode: &str, addresses: Addresses) -> anyhow::Result<No
         data_dir(dir),
         addresses,
         &dir.join("node.log"),
+        false,
     )
 }
 

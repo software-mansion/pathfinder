@@ -1,3 +1,4 @@
+mod db_size;
 mod metadata;
 pub mod node;
 mod report;
