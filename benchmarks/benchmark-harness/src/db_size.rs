@@ -236,7 +236,8 @@ fn latest_block(db: &Connection) -> Result<u64> {
 /// Every table and index, from SQLite's `dbstat`, which reads the whole file.
 fn sizes(db: &Connection) -> Result<Sizes> {
     let mut statement = db.prepare(
-        "SELECT stat.name, coalesce(object.tbl_name, stat.name), object.type IS 'index', stat.pgsize
+        "SELECT stat.name, coalesce(object.tbl_name, stat.name), object.type IS 'index',
+                stat.pgsize
          FROM dbstat AS stat LEFT JOIN sqlite_schema AS object ON object.name = stat.name
          WHERE stat.aggregate = TRUE",
     )?;
