@@ -324,11 +324,7 @@ mod tests {
                 "starknet_transactions",
                 transactions,
             ),
-            object(
-                "starknet_transactions_block_number",
-                "starknet_transactions",
-                index,
-            ),
+            object("starknet_transactions_idx", "starknet_transactions", index),
         ];
         let used: i64 = objects.iter().map(|object| object.bytes).sum();
         Sizes {
@@ -389,11 +385,12 @@ mod tests {
         assert!(report.contains("2 of 3 tables and indexes differ from the baseline."));
         // The changed ones, each index under its table, then the totals.
         let changed = report.split("<details>").next().unwrap();
-        assert!(changed.contains(
-            "| starknet_transactions | 41.00 GiB | 34.00 GiB (-7.00 GiB, -17%) |\n| \
-             starknet_transactions_block_number (index) | 1.00 GiB | 1.05 GiB (+50.00 MiB, +5%) \
-             |\n| (free pages) | 0 B | 7.00 GiB (+7.00 GiB) |"
-        ));
+        let expected = [
+            "| starknet_transactions | 41.00 GiB | 34.00 GiB (-7.00 GiB, -17%) |",
+            "| starknet_transactions_idx (index) | 1.00 GiB | 1.05 GiB (+50.00 MiB, +5%) |",
+            "| (free pages) | 0 B | 7.00 GiB (+7.00 GiB) |",
+        ];
+        assert!(changed.contains(&expected.join("\n")));
         assert!(!changed.contains("| block_headers |"));
         assert!(report.contains("| block_headers | 5.00 GiB | 5.00 GiB |"));
         assert!(report.contains("| **Total** | 13.50 MiB | 11.50 MiB (-2.00 MiB, -15%) |"));
