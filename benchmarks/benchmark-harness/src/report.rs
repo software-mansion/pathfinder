@@ -310,7 +310,7 @@ fn build_labels(labels: &[&str]) -> Vec<String> {
 }
 
 /// `value`, and how it changed from `baseline` if there is one.
-fn with_change(value: f64, baseline: Option<f64>, format: fn(f64) -> String) -> String {
+fn with_change(value: f64, baseline: Option<f64>, format: impl Fn(f64) -> String) -> String {
     match baseline {
         Some(baseline) if baseline > 0.0 => {
             let change = ((value / baseline - 1.0) * 100.0).round() as i64;

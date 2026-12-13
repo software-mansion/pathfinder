@@ -49,7 +49,8 @@ into CASM, which a node runs for every class it compiles. It uses seven
 well-known mainnet classes, from a small OpenZeppelin account to the Starknet
 staking contract, downloaded from the mainnet feeder gateway. Each binary
 compiles each class 2 times unmeasured, then 10 times measured, taking turns
-with the other binaries. The report shows the median.
+with the other binaries. The report shows the median and the standard
+deviation.
 
 ## Output
 

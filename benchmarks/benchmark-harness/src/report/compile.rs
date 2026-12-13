@@ -1,7 +1,8 @@
-//! The compilation section: the median time of each class per build.
+//! The compilation section: the median time of each class per build, with
+//! the standard deviation.
 
-use super::{build_labels, ms, table, with_change};
-use crate::compile::{ClassResult, CompileResults, MEASURED_RUNS, WARMUP_RUNS};
+use super::{build_labels, table, with_change};
+use crate::compile::{ClassResult, CompileResults, CompileTimes, MEASURED_RUNS, WARMUP_RUNS};
 
 pub(super) fn section(results: &CompileResults) -> String {
     let labels: Vec<&str> = results.classes[0]
@@ -11,27 +12,29 @@ pub(super) fn section(results: &CompileResults) -> String {
         .collect();
     let header = std::iter::once("Class".to_string()).chain(build_labels(&labels));
 
-    let mut classes: Vec<(&ClassResult, Vec<f64>)> = results
+    let mut classes: Vec<(&ClassResult, Vec<Times>)> = results
         .classes
         .iter()
-        .map(|class| (class, medians_ms(class)))
+        .map(|class| (class, class.builds.iter().map(Times::new).collect()))
         .collect();
     // The slowest first.
-    classes.sort_by(|(_, a), (_, b)| b[0].total_cmp(&a[0]));
-    let rows = classes.into_iter().map(|(class, medians)| {
-        let times = medians
-            .iter()
-            .enumerate()
-            .map(|(i, &time)| with_change(time, (i > 0).then_some(medians[0]), ms));
+    classes.sort_by(|(_, a), (_, b)| b[0].median.total_cmp(&a[0].median));
+    let rows = classes.into_iter().map(|(class, times)| {
+        let baseline = times[0].median;
+        let cells = times.iter().enumerate().map(|(i, times)| {
+            with_change(times.median, (i > 0).then_some(baseline), |median| {
+                format!("{median:.2} +- {:.2} ms", times.std_dev)
+            })
+        });
         std::iter::once(source(class))
-            .chain(times)
+            .chain(cells)
             .collect::<Vec<_>>()
     });
 
     format!(
         "Median time of `pathfinder compile` over {MEASURED_RUNS} runs per class, after \
-         {WARMUP_RUNS} unmeasured ones. The builds take turns on every run. Changes are against \
-         the baseline.\n\n{}",
+         {WARMUP_RUNS} unmeasured ones, +- the standard deviation. The builds take turns on every \
+         run. Changes are of the median, against the baseline.\n\n{}",
         table(header, rows)
     )
 }
@@ -46,13 +49,20 @@ fn source(class: &ClassResult) -> String {
     }
 }
 
-/// The median time of each build, in milliseconds.
-fn medians_ms(class: &ClassResult) -> Vec<f64> {
-    class
-        .builds
-        .iter()
-        .map(|build| median(&build.times_s) * 1000.0)
-        .collect()
+/// One build's times for a class, in milliseconds.
+struct Times {
+    median: f64,
+    std_dev: f64,
+}
+
+impl Times {
+    fn new(build: &CompileTimes) -> Self {
+        let times: Vec<f64> = build.times_s.iter().map(|time| time * 1000.0).collect();
+        Self {
+            median: median(&times),
+            std_dev: std_dev(&times),
+        }
+    }
 }
 
 fn median(values: &[f64]) -> f64 {
@@ -65,10 +75,17 @@ fn median(values: &[f64]) -> f64 {
     }
 }
 
+/// The sample standard deviation.
+fn std_dev(values: &[f64]) -> f64 {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    let squares: f64 = values.iter().map(|value| (value - mean).powi(2)).sum();
+    (squares / (n - 1.0)).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compile::CompileTimes;
 
     fn class(
         repo: &str,
@@ -106,11 +123,12 @@ mod tests {
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
             .join("\n");
-        // The slowest first, each a median.
+        // The slowest first, each a median with the standard deviation.
         let expected = [
-            "| [org/slow](https://github.com/org/slow) | 1000.00 ms | 800.00 ms (-20%) |",
-            "| [org/fast](https://github.com/org/fast/tree/v1.0.0) (v1.0.0) | 200.00 ms | 200.00 \
-             ms (+0%) |",
+            "| [org/slow](https://github.com/org/slow) | 1000.00 +- 2338.80 ms | 800.00 +- 100.00 \
+             ms (-20%) |",
+            "| [org/fast](https://github.com/org/fast/tree/v1.0.0) (v1.0.0) | 200.00 +- 100.00 ms \
+             | 200.00 +- 0.00 ms (+0%) |",
         ];
         assert!(report.contains(&expected.join("\n")));
     }
