@@ -1,3 +1,4 @@
+mod compile;
 mod disk_usage;
 mod metadata;
 pub mod node;

@@ -10,7 +10,7 @@ use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
-use crate::{disk_usage, report, rpc};
+use crate::{compile, disk_usage, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -50,12 +50,12 @@ pub struct RunArgs {
     #[arg(long, value_name = "URL")]
     pub ethereum_url: Option<String>,
 
-    /// Scenarios to run on the `--db` database, comma separated.
+    /// Scenarios to run, comma separated.
     #[arg(
         long,
         value_enum,
         value_delimiter = ',',
-        default_value = "rpc,table-sizes,table-growth"
+        default_value = "rpc,table-sizes,table-growth,compile"
     )]
     pub scenarios: Vec<Scenario>,
 
@@ -72,6 +72,9 @@ pub enum Scenario {
     TableSizes,
     /// How much each table and index grows per new block.
     TableGrowth,
+    /// Sierra to CASM compilation of well-known mainnet classes. Needs no
+    /// database.
+    Compile,
 }
 
 /// A binary to measure, from `--binary LABEL=PATH`.
@@ -125,6 +128,13 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
                 errors.push(error.context("disk usage"));
             }
             metadata.disk_usage = Some(results);
+        }
+    }
+
+    if args.scenarios.contains(&Scenario::Compile) {
+        match compile::run(&binaries) {
+            Ok(results) => metadata.compile = Some(results),
+            Err(error) => errors.push(error.context("compilation")),
         }
     }
 

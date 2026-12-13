@@ -13,6 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
+mod compile;
 mod disk_usage;
 
 const KEY_METRICS: [KeyMetric; 3] = [
@@ -229,6 +230,9 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
     if let Some(disk_usage) = &m.disk_usage {
         section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
+    if let Some(compile) = &m.compile {
+        section(out, "Compilation", &compile::section(compile))?;
+    }
     Ok(())
 }
 
@@ -383,6 +387,7 @@ mod tests {
                 memory_total_mib: 61440,
                 gcp,
             },
+            compile: None,
             rpc: None,
             disk_usage: None,
         }
