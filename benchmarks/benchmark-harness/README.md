@@ -29,7 +29,8 @@ which reads the whole file.
 blocks. Each binary syncs 2000 blocks after the end of the database from the
 public feeder gateway of its network, which shows how it writes new data, e.g.
 a new format for new transactions only. The node keeps going until it's
-stopped, so it syncs a few more.
+stopped, so it syncs a few more. A table can shrink, since the node also
+deletes rows, e.g. Merkle trie state older than `--storage.state-tries` keeps.
 
 Both compare every binary with the first one, the baseline.
 

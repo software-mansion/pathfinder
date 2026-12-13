@@ -182,7 +182,8 @@ fn table_growth(results: &DbSizeResults) -> String {
     format!(
         "Each build synced {GROWTH_BLOCKS} blocks after block {} from the public feeder gateway, \
          and a few more before it stopped (blocks synced: {}). Free pages are left out, since a \
-         node reuses them.\n\n{}",
+         node reuses them. A table can shrink, since a node also deletes rows, e.g. Merkle trie \
+         state older than it keeps.\n\n{}",
         results.latest_block,
         synced.join(", "),
         table(header(builds), rows),
