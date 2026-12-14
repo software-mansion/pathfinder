@@ -35,7 +35,6 @@ fn run_command() -> Result<()> {
     match Cli::parse().command {
         Cmd::Run { args } => {
             let run_dir = run(&args)?;
-            // Only the path goes to stdout, so scripts can capture it.
             println!("Results written to: {}", run_dir.display());
         }
     }

@@ -63,7 +63,7 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
                     .map_or("unknown".into(), |count| count.to_string()),
             ),
         ],
-        ["Memory".into(), format!("{} MB", machine.memory_total_mb)],
+        ["Memory".into(), format!("{} MiB", machine.memory_total_mib)],
     ];
     match &machine.gcp {
         Some(gcp) => rows.extend([
@@ -145,7 +145,7 @@ mod tests {
                 cpu_model: Some("Xeon".into()),
                 cpu_logical_count: 16,
                 cpu_physical_count: Some(16),
-                memory_total_mb: 61440,
+                memory_total_mib: 61440,
                 gcp,
             },
         }

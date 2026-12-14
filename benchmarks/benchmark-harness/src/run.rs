@@ -47,9 +47,8 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let binaries = resolve_binaries(&args.binaries)?;
     let context = resolve_context(&args.context)?;
     let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
-    let run_dir = create_run_dir(&output_dir, &run_name(&binaries, OffsetDateTime::now_utc()))?;
-
     let mut metadata = RunMetadata::collect(&binaries, context)?;
+    let run_dir = create_run_dir(&output_dir, &run_name(&binaries, metadata.started_at))?;
 
     // TODO: Run scenarios
 
@@ -100,7 +99,10 @@ fn resolve_binaries(binaries: &[Binary]) -> Result<Vec<Binary>> {
         .iter()
         .map(|binary| {
             let label = &binary.label;
-            ensure!(seen.insert(label), "binary label {label} given twice");
+            ensure!(
+                seen.insert(sanitize_label(label)),
+                "binary label {label} given twice"
+            );
 
             let path = absolute_path(&binary.path);
             ensure!(path.is_file(), "{label}: {} not found", path.display());

@@ -55,7 +55,7 @@ pub struct Machine {
     pub cpu_model: Option<String>,
     pub cpu_logical_count: usize,
     pub cpu_physical_count: Option<usize>,
-    pub memory_total_mb: u64,
+    pub memory_total_mib: u64,
     /// `None` when not running on GCP.
     pub gcp: Option<Gcp>,
 }
@@ -137,7 +137,7 @@ impl Machine {
                 .filter(|brand| !brand.is_empty()),
             cpu_logical_count: sys.cpus().len(),
             cpu_physical_count: System::physical_core_count().ok(),
-            memory_total_mb: sys.total_memory() / (1024 * 1024),
+            memory_total_mib: sys.total_memory() / (1024 * 1024),
             gcp: Gcp::collect(),
         })
     }
@@ -174,11 +174,10 @@ impl Gcp {
 
 /// `projects/123/zones/europe-west4-a` -> `europe-west4-a`.
 fn last_segment(value: &str) -> String {
+    let value = value.trim();
     value
-        .trim()
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
+        .rsplit_once('/')
+        .map_or(value, |(_, last)| last)
         .to_string()
 }
 
