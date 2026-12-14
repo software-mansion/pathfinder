@@ -312,6 +312,7 @@ jobs:
       - dep-sort
       - typos
       - load_test
+      - benchmark-harness
       - docker-rust-version
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
