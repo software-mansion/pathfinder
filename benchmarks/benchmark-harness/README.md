@@ -1,6 +1,6 @@
 # Benchmark harness
 
-The benchmark harness is a tool for running Pathfinder performance benchmarks and recording where and how they ran. It is a standalone crate, not part of the Pathfinder workspace. It allows to compare the performance of different binaries, such as a feature branch and the latest release.
+The benchmark harness is a tool for running Pathfinder performance benchmarks and recording where and how they ran. It allows to compare the performance of different binaries, such as a feature branch and the latest release.
 
 It is a standalone crate, not part of the Pathfinder workspace.
 
