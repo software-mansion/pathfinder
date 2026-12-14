@@ -49,6 +49,7 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - the `--context` pairs
   - the machine, i.e. OS, kernel, CPU, memory, and on GCP the machine type, zone
     and CPU platform, since VMs of the same type can get different CPUs
+  - the results of each scenario that ran
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
 - `<label>-rpc.log` holds the output of each node, with `--db`.
