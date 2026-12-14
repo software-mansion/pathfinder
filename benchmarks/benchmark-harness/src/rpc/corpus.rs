@@ -359,7 +359,7 @@ impl Client {
             .with_config()
             .limit(u64::MAX)
             .read_to_string()?;
-        Ok(serde_json::from_str(&text)?)
+        serde_json::from_str(&text).with_context(|| format!("parsing the reply to {body}"))
     }
 
     fn result(&self, method: &str, params: Value) -> Result<Value> {
