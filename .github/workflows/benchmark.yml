@@ -22,7 +22,8 @@ on:
           - mainnet
           - sepolia-testnet
           - sepolia-integration
-  # TODO: lets us test before the workflow is on main. Remove before merging.
+  # TODO: lets us test before the workflow is on main. Remove before merging,
+  # with the `|| ...` fallbacks for the empty inputs of pull requests.
   # Measures v0.24.3 twice to see the noise. Both use one cached binary.
   pull_request:
     paths:
@@ -50,6 +51,7 @@ jobs:
     steps:
       - id: matrix
         env:
+          # Pull requests have no inputs, see the trigger.
           REFS: ${{ inputs.refs || 'v0.24.3 v0.24.3' }}
         run: |
           echo "matrix=$(jq -cn --arg refs "$REFS" \
