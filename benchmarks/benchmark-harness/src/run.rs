@@ -81,7 +81,9 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
 /// The database and the Ethereum endpoint to start the nodes with.
 fn resolve_db<'a>(db: &'a Path, args: &'a RunArgs) -> Result<(&'a Path, &'a str)> {
     ensure!(db.is_file(), "database {} not found", db.display());
-    let ethereum_url = (args.ethereum_url.as_deref())
+    let ethereum_url = args
+        .ethereum_url
+        .as_deref()
         .or(args.starknet_network.default_ethereum_url())
         .context("--ethereum-url is required for this network")?;
     Ok((db, ethereum_url))
