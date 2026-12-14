@@ -185,7 +185,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_requests_without_a_result_as_errors() {
+    fn counts_errors() {
         let runtime = Runtime::new().unwrap();
         let url = fake_node();
         let bodies: Arc<[String]> = Arc::from(["ok".to_string(), "fail".to_string()]);
@@ -208,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn tells_results_from_errors() {
+    fn detects_result() {
         assert!(has_result(br#"{"jsonrpc":"2.0","result":null,"id":1}"#));
         assert!(!has_result(
             br#"{"jsonrpc":"2.0","error":{"code":1},"id":1}"#

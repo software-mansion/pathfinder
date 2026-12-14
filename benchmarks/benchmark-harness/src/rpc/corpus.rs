@@ -391,7 +391,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sample_depends_only_on_the_seed() {
+    fn samples_blocks() {
         let draw = || sample(&mut ChaCha8Rng::seed_from_u64(1), 10..=1000, 50);
         let numbers = draw();
         assert_eq!(numbers, draw());
