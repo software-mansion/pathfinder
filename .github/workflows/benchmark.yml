@@ -22,9 +22,10 @@ on:
           - mainnet
           - sepolia-testnet
           - sepolia-integration
+  # Measures v0.24.3 twice to see the noise. Both use one cached binary.
+  #
   # TODO: lets us test before the workflow is on main. Remove before merging,
   # with the `|| ...` fallbacks for the empty inputs of pull requests.
-  # Measures v0.24.3 twice to see the noise. Both use one cached binary.
   pull_request:
     paths:
       - .github/workflows/benchmark.yml

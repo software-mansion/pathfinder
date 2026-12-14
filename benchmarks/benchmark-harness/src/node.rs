@@ -12,8 +12,9 @@ use rustix::process::{kill_process, Pid, Signal};
 use crate::run::{sanitize_label, Binary};
 
 const MONITOR_ADDRESS: &str = "127.0.0.1:9090";
-/// Pathfinder waits up to 10 s for its tasks, then saves state and closes
-/// the database.
+
+/// Pathfinder gives its tasks 10 s, then saves its state and closes the
+/// database, which can take a while more on a large one.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Starknet network of the database, named like Pathfinder's `--network`.

@@ -43,11 +43,11 @@ gh workflow run benchmark.yml -f refs="main v0.24.3"
 gh workflow run benchmark.yml -f refs=main -f starknet_network=sepolia-integration
 ```
 
-The VM gets 4 local SSDs in RAID 0, and the latest snapshot of the chosen Starknet network is unpacked there before the run. Its date goes into the run context.
+Before the run, the latest snapshot of the chosen Starknet network is unpacked on the VM. Its date goes into the run context.
 
 It needs:
 
 - A service account the workflow can impersonate through [Workload Identity Federation](https://github.com/google-github-actions/auth#setup), with `roles/compute.instanceAdmin.v1`, `roles/compute.osAdminLogin` and `roles/iap.tunnelResourceAccessor`.
 - A subnet named `pathfinder-bench-subnet`, whose firewall only allows SSH from IAP (`35.235.240.0/20`).
 - Repository variables `BENCHMARK_GCP_WIF_PROVIDER`, `BENCHMARK_GCP_SERVICE_ACCOUNT` and `BENCHMARK_GCP_ZONE`.
-- For `sepolia-integration`, a secret `BENCHMARK_ETHEREUM_SEPOLIA_URL` in the `benchmark` environment. Mainnet and testnet use public endpoints unless `BENCHMARK_ETHEREUM_MAINNET_URL` or `BENCHMARK_ETHEREUM_SEPOLIA_URL` is set.
+- Optionally, secrets `BENCHMARK_ETHEREUM_MAINNET_URL` and `BENCHMARK_ETHEREUM_SEPOLIA_URL` in the `benchmark` environment. Without them the nodes use public endpoints, except on `sepolia-integration`, which needs the Sepolia one.
