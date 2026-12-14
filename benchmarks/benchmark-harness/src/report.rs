@@ -109,43 +109,66 @@ fn per_s(value: f64) -> String {
 /// A metric with a comparison table of its own.
 struct KeyMetric {
     title: &'static str,
+    /// Measured with all clients, not just one.
+    concurrent: bool,
     value: fn(&MethodResult) -> f64,
     format: fn(f64) -> String,
 }
 
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
-        title: "Seq p50",
+        title: "Latency p50",
+        concurrent: false,
         value: |result| result.sequential.p50_ms,
         format: ms,
     },
     KeyMetric {
-        title: "Seq p99",
+        title: "Latency p99",
+        concurrent: false,
         value: |result| result.sequential.p99_ms,
         format: ms,
     },
     KeyMetric {
-        title: "Conc req/s",
+        title: "Requests per second",
+        concurrent: true,
         value: |result| result.concurrent.requests_per_s,
         format: per_s,
     },
 ];
+
+/// "1 client" or "8 clients".
+fn clients(count: usize) -> String {
+    match count {
+        1 => "1 client".into(),
+        _ => format!("{count} clients"),
+    }
+}
 
 /// The key metrics compared across builds, then all the numbers, collapsed.
 fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
     let settings = &rpc.settings;
     let results = RpcTable::new(rpc, labels);
     let mut out = format!(
-        "Each method ran {} s with 1 client (Seq), then {} s with {} clients (Conc). Requests \
-         from blocks {}, seed {}, in `corpus/`. Changes are against the baseline. A method with \
-         errors is invalid.\n",
-        settings.seconds, settings.seconds, settings.clients, settings.blocks, settings.seed,
+        "Each method ran {} s with 1 client, which gives its latency, then {} s with {} at once, \
+         which gives its throughput. Requests from blocks {}, seed {}, in `corpus/`. Changes are \
+         against the baseline. A method with errors is invalid.\n",
+        settings.seconds,
+        settings.seconds,
+        clients(settings.clients),
+        settings.blocks,
+        settings.seed,
     );
     for metric in &KEY_METRICS {
+        let count = if metric.concurrent {
+            settings.clients
+        } else {
+            1
+        };
         let _ = write!(
             out,
-            "\n### {}\n\n{}\n",
+            "\n### {}, {}\n\n{}\n",
             metric.title,
+            clients(count),
             results.compare(metric)
         );
     }
@@ -153,7 +176,7 @@ fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
     let _ = write!(
         out,
         "\n<details><summary>All results</summary>\n\n{}\n\n</details>",
-        results.all()
+        results.all(settings.clients)
     );
     out
 }
@@ -213,7 +236,7 @@ impl<'a> RpcTable<'a> {
         })
     }
 
-    fn all(&self) -> String {
+    fn all(&self, concurrent_clients: usize) -> String {
         let rows = self.methods.iter().flat_map(|&method| {
             self.labels.iter().filter_map(move |&label| {
                 let result = self.get(method, label)?;
@@ -232,17 +255,18 @@ impl<'a> RpcTable<'a> {
                 ])
             })
         });
+        let (one, all) = (clients(1), clients(concurrent_clients));
         let header = [
-            "Method",
-            "Label",
-            "Seq p50",
-            "Seq p95",
-            "Seq p99",
-            "Conc req/s",
-            "Conc p50",
-            "Conc p95",
-            "Conc p99",
-            "Errors",
+            "Method".into(),
+            "Label".into(),
+            format!("p50, {one}"),
+            format!("p95, {one}"),
+            format!("p99, {one}"),
+            format!("req/s, {all}"),
+            format!("p50, {all}"),
+            format!("p95, {all}"),
+            format!("p99, {all}"),
+            "Errors".into(),
         ];
         table(header, rows)
     }
@@ -410,7 +434,12 @@ mod tests {
             result("v0.24.3", 1.0, 800.0, 0),
             result("main", 1.234, 600.4, 3),
         ])));
-        assert!(report.contains("then 30 s with 8 clients (Conc). Requests from blocks 10..20"));
+        assert!(report.contains("then 30 s with 8 clients at once, which gives its throughput."));
+        assert!(report.contains("### Latency p50, 1 client"));
+        assert!(report.contains("### Requests per second, 8 clients"));
+        assert!(
+            report.contains("| p50, 1 client | p95, 1 client | p99, 1 client | req/s, 8 clients |")
+        );
         assert!(report.contains("| Method | v0.24.3 (baseline) | main |"));
         assert!(report.contains("| starknet_call | 1.00 ms | 1.23 ms (+23%) |"));
         assert!(report.contains("| starknet_call | 0 | 6, invalid |"));
