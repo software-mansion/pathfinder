@@ -106,17 +106,17 @@ impl MethodResult {
     }
 }
 
-/// Measure every method on every build. The requests go to `corpus/` in the
-/// run directory.
+/// Measure every method on every build, adding to `results` as it goes. The
+/// requests go to `corpus/` in the run directory.
 pub fn run(
     binaries: &[Binary],
     db: &Database<'_>,
-    settings: Settings,
+    settings: &Settings,
     run_dir: &Path,
-) -> Result<RpcResults> {
+    results: &mut Vec<MethodResult>,
+) -> Result<()> {
     let runtime = tokio::runtime::Runtime::new()?;
     let mut corpus = None;
-    let mut results = Vec::new();
     for binary in binaries {
         let label = &binary.label;
         let log = run_dir.join(format!("{}-rpc.log", sanitize_label(label)));
@@ -145,10 +145,7 @@ pub fn run(
                 // fail too.
                 node.ensure_running()
                     .with_context(|| format!("see {}", log.display()))?;
-                phase
-            };
-            let mut measure = |clients, seconds| {
-                measure(clients, seconds).with_context(|| format!("{method} on {label}"))
+                phase.with_context(|| format!("{method} on {label}"))
             };
             measure(1, WARMUP_SECONDS)?;
             results.push(MethodResult {
@@ -160,7 +157,7 @@ pub fn run(
         }
         node.stop(node::STOP_TIMEOUT)?;
     }
-    Ok(RpcResults { settings, results })
+    Ok(())
 }
 
 /// Blocks `from..=to`.

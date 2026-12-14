@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
-use crate::rpc::RpcArgs;
+use crate::rpc::{RpcArgs, RpcResults};
 use crate::{report, rpc};
 
 #[derive(Args, Debug, Clone)]
@@ -88,10 +88,12 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let mut metadata = RunMetadata::collect(&binaries, context)?;
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, metadata.started_at))?;
 
-    if let Some(db) = db {
-        if let Some(settings) = rpc {
-            metadata.rpc = Some(rpc::run(&binaries, &db, settings, &run_dir)?);
-        }
+    // On an error, the results so far are still written.
+    let mut outcome = Ok(());
+    if let (Some(db), Some(settings)) = (&db, rpc) {
+        let mut results = Vec::new();
+        outcome = rpc::run(&binaries, db, &settings, &run_dir, &mut results);
+        metadata.rpc = Some(RpcResults { settings, results });
     }
 
     // TODO: Run the sync scenario.
@@ -99,6 +101,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     metadata.finish();
     metadata.write(&run_dir)?;
     report::write(&metadata, &run_dir)?;
+    outcome.with_context(|| format!("partial results in {}", run_dir.display()))?;
 
     Ok(run_dir)
 }
