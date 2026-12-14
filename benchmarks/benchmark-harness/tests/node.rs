@@ -64,7 +64,7 @@ fn refuses_a_busy_port(dir: &Path) {
 fn start(dir: &Path, mode: &str, monitor: SocketAddr) -> anyhow::Result<Node> {
     // The child inherits it.
     std::env::set_var("FAKE_NODE", mode);
-    Node::start(
+    Node::spawn(
         &std::env::current_exe().unwrap(),
         &dir.join("source.sqlite"),
         data_dir(dir),

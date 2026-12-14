@@ -63,7 +63,7 @@ pub fn start(
 ) -> Result<Node> {
     drop_page_cache();
     let data_dir = db.with_file_name(format!("node-{}", sanitize_label(&binary.label)));
-    let mut node = Node::start(
+    let mut node = Node::spawn(
         &binary.path,
         db,
         data_dir,
@@ -88,7 +88,7 @@ pub struct Node {
 }
 
 impl Node {
-    pub fn start(
+    pub fn spawn(
         binary: &Path,
         db: &Path,
         data_dir: PathBuf,
