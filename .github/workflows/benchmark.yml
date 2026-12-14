@@ -190,19 +190,36 @@ jobs:
           # Once more, to show the error.
           gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true
 
+      # Ubuntu updates itself in the background soon after boot, which would
+      # add noise to the measurements. An update that already started is let
+      # finish, so apt isn't left half done.
+      - name: Stop background updates
+        run: |
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --command='
+            cloud-init status --wait >/dev/null || true
+            sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer snapd.service snapd.socket
+            while systemctl list-units --state=activating --no-legend "apt-daily*" | grep -q .; do sleep 5; done'
+
       - name: Run benchmark
         run: |
           gcloud compute scp --tunnel-through-iap bundle.tar.gz "$VM_NAME:~/"
           gcloud compute ssh "$VM_NAME" --tunnel-through-iap \
             --command='mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/run.sh'
-          gcloud compute scp --tunnel-through-iap --recurse "$VM_NAME:~/bench/runs" .
-          cat runs/*/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      # Also after a failure, since the logs show what went wrong.
+      - name: Fetch results
+        if: always()
+        run: |
+          gcloud compute scp --tunnel-through-iap --recurse "$VM_NAME:~/bench/runs" . || exit 0
+          cat runs/*/report.md >> "$GITHUB_STEP_SUMMARY" || true
 
       # TODO: push the results to the repository, like maat does.
       - uses: actions/upload-artifact@v7.0.2
+        if: always()
         with:
           name: benchmark-${{ github.run_id }}
           path: runs/
+          if-no-files-found: ignore
 
       - name: Delete VM
         if: always()
