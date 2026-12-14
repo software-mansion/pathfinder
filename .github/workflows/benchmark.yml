@@ -97,6 +97,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Only this environment may use the GCP service account, and its runs
     # need an approval.
+    # TODO: Once merged, let only `main` deploy to this environment. Until
+    # then the benchmark branches run it too.
     environment: benchmark
     timeout-minutes: 60
     permissions:
