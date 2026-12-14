@@ -1,4 +1,5 @@
 name: Benchmark
+run-name: Benchmark ${{ inputs.refs }}
 
 on:
   workflow_dispatch:
@@ -27,31 +28,33 @@ env:
 
 jobs:
   # Turns the `refs` input into a build matrix.
-  resolve:
+  parse-refs:
     runs-on: ubuntu-24.04
     outputs:
-      refs: ${{ steps.refs.outputs.refs }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
-      - id: refs
+      - id: matrix
         env:
           REFS: ${{ inputs.refs }}
         run: |
-          echo "refs=$(jq -cn --arg refs "$REFS" \
+          echo "matrix=$(jq -cn --arg refs "$REFS" \
             '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
             >> "$GITHUB_OUTPUT"
 
   build:
-    needs: resolve
+    name: Build ${{ matrix.ref }}
+    needs: parse-refs
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        include: ${{ fromJSON(needs.resolve.outputs.refs) }}
+        include: ${{ fromJSON(needs.parse-refs.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ matrix.ref }}
 
-      - id: sha
+      - name: Get commit
+        id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - id: cache
@@ -68,7 +71,8 @@ jobs:
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2.9.3
 
-      - if: steps.cache.outputs.cache-hit != 'true'
+      - name: Build Pathfinder
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           # Same profile as the released binaries.
           cargo build --locked --profile release-lto -p pathfinder --bin pathfinder
@@ -77,7 +81,8 @@ jobs:
 
       # Each artifact holds a directory named after the index, so they can be
       # merged on download.
-      - env:
+      - name: Package binary
+        env:
           INDEX: ${{ matrix.index }}
           REF: ${{ matrix.ref }}
           SHA: ${{ steps.sha.outputs.sha }}
@@ -92,7 +97,7 @@ jobs:
           name: pathfinder-${{ matrix.index }}
           path: dist/
 
-  run:
+  benchmark:
     needs: build
     runs-on: ubuntu-24.04
     # Only this environment may use the GCP service account, and its runs
@@ -143,7 +148,8 @@ jobs:
         with:
           workspaces: benchmarks/benchmark-harness
 
-      - run: cargo build --release --locked --manifest-path benchmarks/benchmark-harness/Cargo.toml
+      - name: Build harness
+        run: cargo build --release --locked --manifest-path benchmarks/benchmark-harness/Cargo.toml
 
       - uses: actions/download-artifact@v8.0.2
         with:
