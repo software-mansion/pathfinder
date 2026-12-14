@@ -91,7 +91,6 @@ impl RunMetadata {
         })
     }
 
-    /// Mark the run as finished.
     pub fn finish(&mut self) {
         let now = OffsetDateTime::now_utc();
         self.duration_s = Some((now - self.started_at).as_seconds_f64());

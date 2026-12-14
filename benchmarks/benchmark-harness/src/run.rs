@@ -39,7 +39,7 @@ pub struct RunArgs {
 pub struct Binary {
     /// Name of the binary, referring e.g. to a version or a branch.
     pub label: String,
-    /// Absolute path to the executable.
+    /// Path to the executable.
     pub path: PathBuf,
 }
 
@@ -91,8 +91,7 @@ fn resolve_context(pairs: &[(String, String)]) -> Result<BTreeMap<String, String
 }
 
 /// Check that the labels are unique and the files exist, and make the paths
-/// absolute. Keeps the order from the command line. Whether a binary runs at
-/// all shows up when a scenario starts it.
+/// absolute.
 fn resolve_binaries(binaries: &[Binary]) -> Result<Vec<Binary>> {
     let mut seen = HashSet::new();
     binaries
@@ -139,8 +138,7 @@ fn run_name(binaries: &[Binary], now: OffsetDateTime) -> String {
     format!("{date_time}_{labels}")
 }
 
-/// Replace characters that are unsafe in a directory name, e.g. the `/` in
-/// `feature/foo`, with `-`.
+/// Replace characters unsafe in a directory name, e.g. `/`, with `-`.
 fn sanitize_label(label: &str) -> String {
     label
         .chars()
@@ -161,8 +159,7 @@ fn default_output_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../runs")
 }
 
-/// Create `<output_dir>/<run_name>`. Fails if it already exists, so a run
-/// never overwrites another.
+/// Create `<output_dir>/<run_name>`, failing if it exists.
 fn create_run_dir(output_dir: &Path, run_name: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(output_dir)
         .with_context(|| format!("creating {}", output_dir.display()))?;

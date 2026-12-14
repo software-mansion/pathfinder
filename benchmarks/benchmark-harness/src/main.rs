@@ -30,7 +30,6 @@ fn main() -> ExitCode {
     }
 }
 
-/// Run the chosen subcommand.
 fn run_command() -> Result<()> {
     match Cli::parse().command {
         Cmd::Run { args } => {

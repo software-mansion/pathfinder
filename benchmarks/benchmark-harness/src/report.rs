@@ -17,7 +17,6 @@ pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
     std::fs::write(&path, render(metadata)).with_context(|| format!("writing {}", path.display()))
 }
 
-/// Render the report as Markdown.
 pub fn render(metadata: &RunMetadata) -> String {
     let mut out = String::new();
     // Writing to a String cannot fail.
