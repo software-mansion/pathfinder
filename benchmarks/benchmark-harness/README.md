@@ -1,5 +1,9 @@
 # Benchmark harness
 
+The harness shows how a Pathfinder change affects performance before it ships.
+It runs the same measurements on two or more binaries, e.g. a branch and the
+latest release, on the same machine, so their results can be compared.
+
 `bench` runs Pathfinder performance benchmarks and records where and how they ran. It is a standalone crate, not part of the Pathfinder workspace.
 
 <!-- TODO: Add scenarios -->
