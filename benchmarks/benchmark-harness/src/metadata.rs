@@ -14,8 +14,9 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// Commit of the harness itself, set by `build.rs`.
 pub const HARNESS_COMMIT: &str = env!("BENCHMARK_HARNESS_COMMIT");
 
-/// Base URL of the GCP metadata server. The IP avoids a DNS lookup, which
-/// is slow to fail when not on GCP.
+/// GCP metadata server. The IP, unlike `metadata.google.internal`, works
+/// whatever DNS the VM uses. See
+/// https://cloud.google.com/compute/docs/metadata/querying-metadata.
 const GCP_METADATA_URL: &str = "http://169.254.169.254/computeMetadata/v1/instance";
 
 /// How long to wait for the GCP metadata server before deciding we are not
