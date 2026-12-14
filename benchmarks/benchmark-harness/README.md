@@ -22,8 +22,17 @@ bench run \
 
 ## Output
 
-Each run gets its own directory, named after its start time and the binary labels, e.g. `benchmarks/runs/2026-12-07_14-10-22_v0.24.3_vs_main/`:
+Each run creates a new directory in `--output-dir`, named after its start time
+and the binary labels, e.g.
+`benchmarks/runs/2026-12-07_14-10-22_v0.24.3_vs_main/`. A run never overwrites
+another.
 
-- `metadata.json`: timestamps, harness commit, binaries, context and the
-  machine (OS, CPU, memory, and the GCP machine type and zone when run on GCP).
-- `report.md`: the same as Markdown tables.
+- `metadata.json` holds what the run recorded, for tools to read. It contains
+  - the start and finish time and the duration
+  - the harness commit
+  - each binary's label and commit, in the order given
+  - the `--context` pairs
+  - the machine, i.e. OS, kernel, CPU, memory, and on GCP the machine type, zone
+    and CPU platform, since VMs of the same type can get different CPUs
+  - `schema_version`, which goes up whenever the format changes
+- `report.md` shows the same as Markdown tables, for people to read.
