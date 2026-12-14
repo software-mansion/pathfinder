@@ -19,7 +19,6 @@ pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
 
 pub fn render(metadata: &RunMetadata) -> String {
     let mut out = String::new();
-    // Writing to a String cannot fail.
     let _ = write_report(&mut out, metadata);
     out
 }
