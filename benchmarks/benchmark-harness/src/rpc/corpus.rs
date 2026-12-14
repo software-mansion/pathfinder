@@ -146,6 +146,7 @@ fn corpus_size(method: Method) -> usize {
         Method::GetBlockWithTxHashes
         | Method::GetBlockWithReceipts
         | Method::GetStateUpdate
+        | Method::GetClass
         | Method::EstimateFee
         | Method::TraceTransaction
         | Method::GetStorageProof => 100,
@@ -181,6 +182,9 @@ fn params(method: Method, block: &Block) -> Vec<Value> {
             .transaction_hashes()
             .map(|hash| json!({"transaction_hash": hash}))
             .collect(),
+        Method::GetTransactionByBlockIdAndIndex => (0..block.transactions().count())
+            .map(|index| json!({"block_id": at, "index": index}))
+            .collect(),
         Method::GetStorageAt => block
             .storage_keys()
             .map(|(address, key)| json!({"contract_address": address, "key": key, "block_id": at}))
@@ -189,9 +193,13 @@ fn params(method: Method, block: &Block) -> Vec<Value> {
             .nonce_updates()
             .map(|address| json!({"contract_address": address, "block_id": at}))
             .collect(),
-        Method::GetClassAt => block
+        Method::GetClassAt | Method::GetClassHashAt => block
             .storage_keys()
             .map(|(address, _)| json!({"contract_address": address, "block_id": at}))
+            .collect(),
+        Method::GetClass => block
+            .class_hashes()
+            .map(|class_hash| json!({"block_id": at, "class_hash": class_hash}))
             .collect(),
         Method::GetEventsAddressAndKey => block
             .events()
@@ -316,6 +324,16 @@ impl Block {
         })
     }
 
+    /// Classes declared, deployed or replaced in the block.
+    fn class_hashes(&self) -> impl Iterator<Item = &Value> {
+        let diff = &self.state_update["state_diff"];
+        array(&diff["declared_classes"])
+            .chain(array(&diff["deployed_contracts"]))
+            .chain(array(&diff["replaced_classes"]))
+            .map(|entry| &entry["class_hash"])
+            .chain(array(&diff["deprecated_declared_classes"]))
+    }
+
     fn nonce_updates(&self) -> impl Iterator<Item = &Value> {
         array(&self.state_update["state_diff"]["nonces"]).map(|nonce| &nonce["contract_address"])
     }
@@ -418,6 +436,9 @@ mod tests {
             state_update: json!({"state_diff": {
                 "storage_diffs": [{"address": "0xc", "storage_entries": [{"key": "0x1", "value": "0x2"}]}],
                 "nonces": [{"contract_address": "0xa", "nonce": "0x1"}],
+                "declared_classes": [{"class_hash": "0xd", "compiled_class_hash": "0x1"}],
+                "deployed_contracts": [{"address": "0xc", "class_hash": "0xe"}],
+                "deprecated_declared_classes": ["0xf"],
             }}),
         }
     }
@@ -437,6 +458,15 @@ mod tests {
             params(Method::GetStorageAt, &block),
             [json!({"contract_address": "0xc", "key": "0x1", "block_id": {"block_number": 10}})]
         );
+        assert_eq!(
+            params(Method::GetTransactionByBlockIdAndIndex, &block)[2],
+            json!({"block_id": {"block_number": 10}, "index": 2})
+        );
+        let class_hashes: Vec<_> = params(Method::GetClass, &block)
+            .into_iter()
+            .map(|params| params["class_hash"].clone())
+            .collect();
+        assert_eq!(class_hashes, ["0xd", "0xe", "0xf"]);
         assert_eq!(
             params(Method::GetEventsAddressAndKey, &block)[0]["filter"]["from_block"],
             json!({"block_number": 0})

@@ -12,10 +12,14 @@ pub enum Method {
     GetBlockWithReceipts,
     GetStateUpdate,
     GetTransactionByHash,
+    GetTransactionByBlockIdAndIndex,
     GetTransactionReceipt,
     GetStorageAt,
     GetNonce,
     GetClassAt,
+    GetClassHashAt,
+    /// Whole class definitions, often hundreds of KB.
+    GetClass,
     /// One contract's events with a key, over 100 blocks.
     #[strum(serialize = "getEvents (address + key)")]
     GetEventsAddressAndKey,
@@ -53,5 +57,20 @@ impl<'de> Deserialize<'de> for Method {
         Self::iter()
             .find(|&method| <&str>::from(method) == name)
             .ok_or_else(|| serde::de::Error::custom(format!("unknown method {name}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_methods_like_the_spec() {
+        assert_eq!(
+            Method::GetTransactionByBlockIdAndIndex.rpc_name(),
+            "starknet_getTransactionByBlockIdAndIndex"
+        );
+        assert_eq!(Method::GetClassHashAt.rpc_name(), "starknet_getClassHashAt");
+        assert_eq!(Method::GetEventsKeyOnly.rpc_name(), "starknet_getEvents");
     }
 }
