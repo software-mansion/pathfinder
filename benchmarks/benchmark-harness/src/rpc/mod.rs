@@ -122,16 +122,16 @@ pub fn run(
         let log = run_dir.join(format!("{}-rpc.log", sanitize_label(label)));
         eprintln!("Starting {label} for the RPC load");
         let mut node = node::start(binary, db, &log)?;
-        let url = node.rpc_url();
+        let base_url = node.rpc_base_url();
 
         let corpus = match corpus {
             Some(ref corpus) => {
                 eprintln!("Checking the requests on {label}");
-                corpus::check(&url, corpus)?;
+                corpus::check(&base_url, corpus)?;
                 corpus
             }
             None => {
-                let generated = corpus::generate(&url, settings.seed, settings.blocks)?;
+                let generated = corpus::generate(&base_url, settings.seed, settings.blocks)?;
                 corpus::write(&generated, &run_dir.join("corpus"))?;
                 corpus.insert(generated)
             }
@@ -140,7 +140,7 @@ pub fn run(
         for (&method, bodies) in corpus {
             eprintln!("Measuring {method} on {label}");
             let mut measure = |clients, seconds| -> Result<Phase> {
-                let phase = load::measure(&runtime, &url, bodies.clone(), clients, seconds);
+                let phase = load::measure(&runtime, &base_url, bodies.clone(), clients, seconds);
                 // A crash shows up as errors, and every method after it would
                 // fail too.
                 node.ensure_running()

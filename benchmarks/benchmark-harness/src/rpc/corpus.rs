@@ -34,9 +34,9 @@ pub type Corpus = BTreeMap<Method, Arc<[String]>>;
 /// Build the requests of every method from the node at `url`. Each one is
 /// sent once and kept only if it gets a result, so none of them fail on this
 /// database.
-pub fn generate(url: &str, seed: u64, range: BlockRange) -> Result<Corpus> {
-    let client = Client::new(url);
-    let head: u64 = serde_json::from_value(client.result("starknet_blockNumber", json!([]))?)?;
+pub fn generate(base_url: &str, seed: u64, range: BlockRange) -> Result<Corpus> {
+    let client = Client::new(base_url);
+    let head: u64 = serde_json::from_value(client.call("starknet_blockNumber", json!([]))?)?;
     ensure!(
         range.to <= head,
         "the database ends at block {head}, before the end of --rpc-blocks {range}"
@@ -59,8 +59,8 @@ pub fn generate(url: &str, seed: u64, range: BlockRange) -> Result<Corpus> {
 
 /// Send every request once. Fails on the first one without a result, since a
 /// build that can't answer the corpus can't be compared on it.
-pub fn check(url: &str, corpus: &Corpus) -> Result<()> {
-    let client = Client::new(url);
+pub fn check(base_url: &str, corpus: &Corpus) -> Result<()> {
+    let client = Client::new(base_url);
     for (method, bodies) in corpus {
         for body in bodies.iter() {
             let reply = client.send(body)?;
@@ -113,9 +113,9 @@ fn build(
         };
         // State updates list storage and nonces in a different order on each
         // start of the node, so the pick goes by a fixed order.
-        let mut options = params(method, block);
-        options.sort_by_cached_key(Value::to_string);
-        let Some(params) = options.choose(rng).cloned() else {
+        let mut candidates = params(method, block);
+        candidates.sort_by_cached_key(Value::to_string);
+        let Some(params) = candidates.choose(rng).cloned() else {
             continue;
         };
         let body =
@@ -362,7 +362,7 @@ impl Client {
         serde_json::from_str(&text).with_context(|| format!("parsing the reply to {body}"))
     }
 
-    fn result(&self, method: &str, params: Value) -> Result<Value> {
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
         let mut reply = self.send(&body.to_string())?;
         match reply.get_mut("result") {
@@ -378,8 +378,8 @@ impl Client {
                 let at = json!({"block_id": {"block_number": number}});
                 Ok(Block {
                     number,
-                    block: self.result("starknet_getBlockWithReceipts", at.clone())?,
-                    state_update: self.result("starknet_getStateUpdate", at)?,
+                    block: self.call("starknet_getBlockWithReceipts", at.clone())?,
+                    state_update: self.call("starknet_getStateUpdate", at)?,
                 })
             })
             .collect()

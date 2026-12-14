@@ -169,7 +169,7 @@ impl Node {
     }
 
     /// Base URL of the HTTP RPC server.
-    pub fn rpc_url(&self) -> String {
+    pub fn rpc_base_url(&self) -> String {
         format!("http://{}", self.addresses.rpc)
     }
 
