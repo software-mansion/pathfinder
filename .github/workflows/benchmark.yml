@@ -225,4 +225,7 @@ jobs:
 
       - name: Delete VM
         if: always()
-        run: gcloud compute instances delete "$VM_NAME" --quiet || true
+        run: |
+          # Nothing to delete if creating it failed.
+          gcloud compute instances describe "$VM_NAME" --format=none 2>/dev/null || exit 0
+          gcloud compute instances delete "$VM_NAME" --quiet
