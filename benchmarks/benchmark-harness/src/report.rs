@@ -115,17 +115,17 @@ struct KeyMetric {
 
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
-        title: "Seq p50, lower is better",
+        title: "Seq p50",
         value: |result| result.sequential.p50_ms,
         format: ms,
     },
     KeyMetric {
-        title: "Seq p99, lower is better",
+        title: "Seq p99",
         value: |result| result.sequential.p99_ms,
         format: ms,
     },
     KeyMetric {
-        title: "Conc req/s, higher is better",
+        title: "Conc req/s",
         value: |result| result.concurrent.requests_per_s,
         format: per_s,
     },
