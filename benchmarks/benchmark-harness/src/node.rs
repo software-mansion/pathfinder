@@ -105,17 +105,19 @@ impl Node {
         let db_copy = data_dir.0.join(starknet_network.db_file());
         std::fs::copy(db, &db_copy).context("copying the database")?;
 
-        let log = File::create(log)?;
+        let log = File::create(log).with_context(|| format!("creating {}", log.display()))?;
         let child = Command::new(binary)
             .arg("--data-directory")
             .arg(&data_dir.0)
             .args(["--network", starknet_network.name()])
             .args(["--sync.enable", "false"])
             .args(["--monitor-address", &monitor.to_string()])
-            .args(["--ethereum.url", ethereum_url])
+            // Not an argument, so an API key in the URL doesn't show in `ps`.
+            .env("PATHFINDER_ETHEREUM_API_URL", ethereum_url)
             .stdout(log.try_clone()?)
             .stderr(log)
-            .spawn()?;
+            .spawn()
+            .with_context(|| format!("running {}", binary.display()))?;
 
         Ok(Self {
             child,
@@ -128,11 +130,15 @@ impl Node {
     /// migration, right before the node becomes ready.
     pub fn wait_until_ready(&mut self) -> Result<()> {
         let url = format!("http://{}/ready", self.monitor);
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(1)))
+            .build()
+            .into();
         loop {
             if let Some(status) = self.child.try_wait()? {
                 bail!("exited before it was ready: {status}");
             }
-            if ureq::get(&url).call().is_ok() {
+            if agent.get(&url).call().is_ok() {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250));
