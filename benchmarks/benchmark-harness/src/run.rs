@@ -69,7 +69,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let mut metadata = RunMetadata::collect(&binaries, context)?;
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, metadata.started_at))?;
 
-    // TODO: Run the scenarios (RPC load, sync), on `db` when given.
+    // TODO: Run scenarios
 
     metadata.finish();
     metadata.write(&run_dir)?;
