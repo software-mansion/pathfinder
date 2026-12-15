@@ -107,14 +107,10 @@ pub fn run(binaries: &[Binary], results: &mut Vec<ClassResult>) -> Result<()> {
 }
 
 fn measure(binaries: &[Binary], class: &Class, sierra: &[u8]) -> Result<ClassResult> {
-    let name = class.repo;
-    eprintln!("Compiling {name}");
-    let compile = |binary: &Binary| {
-        compile(binary, sierra).with_context(|| format!("{} compiling {name}", binary.label))
-    };
+    eprintln!("Compiling {}", class.repo);
     for binary in binaries {
         for _ in 0..WARMUP_RUNS {
-            compile(binary)?;
+            compile(binary, sierra)?;
         }
     }
     let mut times = vec![Vec::with_capacity(MEASURED_RUNS); binaries.len()];
@@ -125,7 +121,7 @@ fn measure(binaries: &[Binary], class: &Class, sierra: &[u8]) -> Result<ClassRes
             _ => (0..binaries.len()).rev().collect(),
         };
         for i in order {
-            times[i].push(compile(&binaries[i])?);
+            times[i].push(compile(&binaries[i], sierra)?);
         }
     }
     Ok(ClassResult {
@@ -144,6 +140,7 @@ fn measure(binaries: &[Binary], class: &Class, sierra: &[u8]) -> Result<ClassRes
 
 /// Compile `sierra` once and return how long it took, in seconds.
 fn compile(binary: &Binary, sierra: &[u8]) -> Result<f64> {
+    let label = &binary.label;
     let started = Instant::now();
     let mut child = Command::new(&binary.path)
         .arg("compile")
@@ -152,17 +149,20 @@ fn compile(binary: &Binary, sierra: &[u8]) -> Result<f64> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("running {}", binary.path.display()))?;
+        .with_context(|| format!("running {label} at {}", binary.path.display()))?;
     child
         .stdin
         .take()
         .expect("stdin is piped")
-        .write_all(sierra)?;
-    let output = child.wait_with_output()?;
+        .write_all(sierra)
+        .with_context(|| format!("writing the class to {label}"))?;
+    let output = child
+        .wait_with_output()
+        .with_context(|| format!("waiting for {label}"))?;
     let time = started.elapsed().as_secs_f64();
     ensure!(
         output.status.success(),
-        "{}: {}",
+        "{label} failed with {}: {}",
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
