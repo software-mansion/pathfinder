@@ -214,9 +214,11 @@ fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
     }
 }
 
-/// A node's copy, after or while the node writes to it.
+/// A node's copy, after or while the node writes to it. Read only, so the
+/// harness never writes to it, e.g. a WAL checkpoint after the node crashed.
 fn open(path: &Path) -> Result<Connection> {
-    Connection::open(path).with_context(|| format!("opening {}", path.display()))
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("opening {}", path.display()))
 }
 
 /// The database the nodes start on, so that nothing is written next to it.
