@@ -171,7 +171,10 @@ fn table_growth(results: &DbSizeResults) -> String {
         .iter()
         .filter_map(|build| {
             let growth = build.table_growth.as_ref()?;
-            Some(format!("{}: {}", build.label, growth.blocks))
+            Some(format!(
+                "{} {} blocks with {} transactions",
+                build.label, growth.blocks, growth.transactions
+            ))
         })
         .collect();
 
@@ -188,9 +191,9 @@ fn table_growth(results: &DbSizeResults) -> String {
     ));
     format!(
         "Each build synced {GROWTH_BLOCKS} blocks after block {} from the public feeder gateway, \
-         and a few more before it stopped (blocks synced: {}). Free pages are left out, since a \
-         node reuses them. A table can shrink, since a node also deletes rows, e.g. Merkle trie \
-         state older than it keeps.\n\n{}",
+         and a few more before it stopped: {}. Free pages are left out, since a node reuses them. \
+         A table can shrink, since a node also deletes rows, e.g. Merkle trie state older than it \
+         keeps.\n\n{}",
         results.latest_block,
         synced.join(", "),
         table(
@@ -360,6 +363,7 @@ mod tests {
             table_sizes: Some(existing),
             table_growth: Some(Growth {
                 blocks: 2000,
+                transactions: 300_000,
                 sizes: growth,
             }),
         }
@@ -449,6 +453,7 @@ mod tests {
             failed,
         ]));
         assert!(report.contains("| v0.24.3 (baseline) | not migrated (revision 77) | 13.50 MiB |"));
+        assert!(report.contains("v0.24.3 2000 blocks with 300000 transactions."));
         assert!(report.contains("| main | not migrated (revision 77) | - |"));
         assert!(report.contains("| Table/index | v0.24.3 |\n"));
         assert_eq!(render(&results(Vec::new())), "No results.");

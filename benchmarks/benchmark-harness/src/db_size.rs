@@ -46,6 +46,9 @@ pub struct Growth {
     /// Blocks synced. A few more than asked for, as the node keeps going
     /// until it is stopped.
     pub blocks: u64,
+    /// Transactions in those blocks. Blocks differ a lot in size, so this
+    /// compares growth across runs on different snapshots.
+    pub transactions: u64,
     /// How many bytes each table and index grew.
     pub sizes: Sizes,
 }
@@ -188,6 +191,7 @@ fn grow(
     let copy = open(node.db_path())?;
     Ok(Growth {
         blocks: latest_block(&copy)? - from,
+        transactions: transactions_after(&copy, from)?,
         sizes: sizes(&copy)?.minus(before),
     })
 }
@@ -242,6 +246,17 @@ fn latest_block(db: &Connection) -> Result<u64> {
     Ok(u64::try_from(block)?)
 }
 
+fn transactions_after(db: &Connection, block: u64) -> Result<u64> {
+    let count: i64 = db
+        .query_row(
+            "SELECT coalesce(sum(transaction_count), 0) FROM block_headers WHERE number > ?",
+            [i64::try_from(block)?],
+            |row| row.get(0),
+        )
+        .context("counting the new transactions")?;
+    Ok(u64::try_from(count)?)
+}
+
 /// Every table and index, from SQLite's `dbstat`, which reads the whole file.
 fn sizes(db: &Connection) -> Result<Sizes> {
     let mut statement = db.prepare(
@@ -281,10 +296,11 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         db.execute_batch(
             "PRAGMA user_version = 77;
-             CREATE TABLE block_headers (number INTEGER PRIMARY KEY, data BLOB);
+             CREATE TABLE block_headers (number INTEGER PRIMARY KEY, transaction_count INTEGER, \
+             data BLOB);
              CREATE INDEX block_headers_data ON block_headers (data);
              WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
-             INSERT INTO block_headers SELECT i, randomblob(500) FROM n;",
+             INSERT INTO block_headers SELECT i, 2, randomblob(500) FROM n;",
         )
         .unwrap();
         drop(db);
@@ -292,6 +308,7 @@ mod tests {
         let db = open_immutable(&path).unwrap();
         assert_eq!(schema_revision(&db).unwrap(), 77);
         assert_eq!(latest_block(&db).unwrap(), 1000);
+        assert_eq!(transactions_after(&db, 990).unwrap(), 20);
         let sizes = sizes(&db).unwrap();
         let object = |name: &str| sizes.objects.iter().find(|o| o.name == name).unwrap();
         assert!(object("block_headers").bytes > 500_000);
