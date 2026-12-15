@@ -231,7 +231,8 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
     if let Some(compile) = &m.compile {
-        section(out, "Compilation", &compile::section(compile))?;
+        let labels: Vec<&str> = m.builds.iter().map(|build| build.label.as_str()).collect();
+        section(out, "Compilation", &compile::section(compile, &labels))?;
     }
     Ok(())
 }

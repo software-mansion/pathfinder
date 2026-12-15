@@ -20,13 +20,8 @@ impl Times {
     }
 }
 
-pub(super) fn section(results: &CompileResults) -> String {
-    let labels: Vec<&str> = results.classes[0]
-        .builds
-        .iter()
-        .map(|build| build.label.as_str())
-        .collect();
-    let header = std::iter::once("Class".to_string()).chain(build_labels(&labels));
+pub(super) fn section(results: &CompileResults, labels: &[&str]) -> String {
+    let header = std::iter::once("Class".to_string()).chain(build_labels(labels));
 
     let mut classes: Vec<(&ClassResult, Vec<Times>)> = results
         .classes
@@ -39,7 +34,7 @@ pub(super) fn section(results: &CompileResults) -> String {
         let baseline = times[0].median;
         let cells = times.iter().enumerate().map(|(i, times)| {
             with_change(times.median, (i > 0).then_some(baseline), |median| {
-                format!("{median:.2} +- {:.2} ms", times.std_dev)
+                format!("{median:.2} ± {:.2} ms", times.std_dev)
             })
         });
         std::iter::once(source(class))
@@ -49,20 +44,15 @@ pub(super) fn section(results: &CompileResults) -> String {
 
     format!(
         "Median time of `pathfinder compile` over {MEASURED_RUNS} runs per class, after \
-         {WARMUP_RUNS} unmeasured ones, +- the standard deviation. The builds take turns on every \
+         {WARMUP_RUNS} unmeasured ones, ± the standard deviation. The builds take turns on every \
          run. Changes are of the median, against the baseline.\n\n{}",
         table(header, rows)
     )
 }
 
-/// The repository, at the revision the class was built from if it's known,
-/// e.g. `[org/repo](https://github.com/org/repo/tree/v1.0.0) (v1.0.0)`.
+/// A link to the repository, e.g. `[org/repo](https://github.com/org/repo)`.
 fn source(class: &ClassResult) -> String {
-    let github = format!("https://github.com/{}", class.repo);
-    match &class.revision {
-        Some(revision) => format!("[{}]({github}/tree/{revision}) ({revision})", class.repo),
-        None => format!("[{}]({github})", class.repo),
-    }
+    format!("[{0}](https://github.com/{0})", class.repo)
 }
 
 fn median(values: &[f64]) -> f64 {
@@ -87,15 +77,9 @@ fn std_dev(values: &[f64]) -> f64 {
 mod tests {
     use super::*;
 
-    fn class(
-        repo: &str,
-        revision: Option<&str>,
-        baseline_s: [f64; 3],
-        target_s: [f64; 3],
-    ) -> ClassResult {
+    fn class(repo: &str, baseline_s: [f64; 3], target_s: [f64; 3]) -> ClassResult {
         ClassResult {
             repo: repo.into(),
-            revision: revision.map(Into::into),
             class_hash: "0x1".into(),
             builds: vec![
                 CompileTimes {
@@ -112,12 +96,15 @@ mod tests {
 
     #[test]
     fn compares_median_times_with_the_baseline() {
-        let report = section(&CompileResults {
-            classes: vec![
-                class("org/fast", Some("v1.0.0"), [0.1, 0.3, 0.2], [0.2, 0.2, 0.2]),
-                class("org/slow", None, [1.0, 0.9, 5.0], [0.9, 0.8, 0.7]),
-            ],
-        });
+        let report = section(
+            &CompileResults {
+                classes: vec![
+                    class("org/fast", [0.1, 0.3, 0.2], [0.2, 0.2, 0.2]),
+                    class("org/slow", [1.0, 0.9, 5.0], [0.9, 0.8, 0.7]),
+                ],
+            },
+            &["v0.24.3", "my-branch"],
+        );
         let report = report
             .lines()
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -125,10 +112,10 @@ mod tests {
             .join("\n");
         // The slowest first, each a median with the standard deviation.
         let expected = [
-            "| [org/slow](https://github.com/org/slow) | 1000.00 +- 2338.80 ms | 800.00 +- 100.00 \
+            "| [org/slow](https://github.com/org/slow) | 1000.00 ± 2338.80 ms | 800.00 ± 100.00 \
              ms (-20%) |",
-            "| [org/fast](https://github.com/org/fast/tree/v1.0.0) (v1.0.0) | 200.00 +- 100.00 ms \
-             | 200.00 +- 0.00 ms (+0%) |",
+            "| [org/fast](https://github.com/org/fast) | 200.00 ± 100.00 ms | 200.00 ± 0.00 ms \
+             (+0%) |",
         ];
         assert!(report.contains(&expected.join("\n")));
     }

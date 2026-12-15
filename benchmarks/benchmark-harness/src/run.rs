@@ -6,6 +6,7 @@ use clap::Args;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
+use crate::compile::CompileResults;
 use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
@@ -132,10 +133,11 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     }
 
     if args.scenarios.contains(&Scenario::Compile) {
-        match compile::run(&binaries) {
-            Ok(results) => metadata.compile = Some(results),
-            Err(error) => errors.push(error.context("compilation")),
+        let mut classes = Vec::new();
+        if let Err(error) = compile::run(&binaries, &mut classes) {
+            errors.push(error.context("compilation"));
         }
+        metadata.compile = Some(CompileResults { classes });
     }
 
     // TODO: Run the sync scenario.
