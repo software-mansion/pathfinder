@@ -53,32 +53,6 @@ impl StarknetNetwork {
     }
 }
 
-/// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
-/// until it is ready.
-pub fn start(
-    binary: &Binary,
-    db: &Path,
-    starknet_network: StarknetNetwork,
-    ethereum_url: &str,
-    log: &Path,
-) -> Result<Node> {
-    drop_page_cache();
-    let data_dir = db.with_file_name(format!("node-{}", sanitize_label(&binary.label)));
-    let mut node = Node::spawn(
-        &binary.path,
-        db,
-        data_dir,
-        starknet_network,
-        ethereum_url,
-        MONITOR_ADDRESS.parse()?,
-        log,
-    )
-    .with_context(|| format!("starting {}", binary.label))?;
-    node.wait_until_ready()
-        .with_context(|| format!("{}, see {}", binary.label, log.display()))?;
-    Ok(node)
-}
-
 /// A running Pathfinder on its own copy of the database. Dropping it stops the
 /// process and removes the copy, also on errors and panics.
 pub struct Node {
@@ -196,6 +170,32 @@ impl Drop for DataDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
+/// until it is ready.
+pub fn start(
+    binary: &Binary,
+    db: &Path,
+    starknet_network: StarknetNetwork,
+    ethereum_url: &str,
+    log: &Path,
+) -> Result<Node> {
+    drop_page_cache();
+    let data_dir = db.with_file_name(format!("node-{}", sanitize_label(&binary.label)));
+    let mut node = Node::spawn(
+        &binary.path,
+        db,
+        data_dir,
+        starknet_network,
+        ethereum_url,
+        MONITOR_ADDRESS.parse()?,
+        log,
+    )
+    .with_context(|| format!("starting {}", binary.label))?;
+    node.wait_until_ready()
+        .with_context(|| format!("{}, see {}", binary.label, log.display()))?;
+    Ok(node)
 }
 
 /// The copies share blocks on disk, so without this a node could read what
