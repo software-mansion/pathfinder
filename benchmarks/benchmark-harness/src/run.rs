@@ -55,7 +55,7 @@ pub struct RunArgs {
         long,
         value_enum,
         value_delimiter = ',',
-        default_value = "table-sizes,table-growth,rpc"
+        default_value = "rpc,table-sizes,table-growth"
     )]
     pub scenarios: Vec<Scenario>,
 
@@ -65,13 +65,13 @@ pub struct RunArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Scenario {
-    /// Size of each table and index once a binary has opened the database,
+    /// Latency and throughput of RPC methods.
+    Rpc,
+    /// Size of each table and index once a build has opened the database,
     /// migrations included.
     TableSizes,
     /// How much each table and index grows per new block.
     TableGrowth,
-    /// Latency and throughput of RPC methods.
-    Rpc,
 }
 
 /// A binary to measure, from `--binary LABEL=PATH`.
@@ -103,6 +103,13 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     // still written.
     let mut errors = Vec::new();
     if let Some(db) = &db {
+        if let Some(settings) = rpc {
+            let mut results = Vec::new();
+            if let Err(error) = rpc::run(&binaries, db, &settings, &run_dir, &mut results) {
+                errors.push(error.context("RPC load"));
+            }
+            metadata.rpc = Some(RpcResults { settings, results });
+        }
         let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
         let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
         if table_sizes || table_growth {
@@ -115,16 +122,9 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
                 &run_dir,
                 &mut results,
             ) {
-                errors.push(error.context("database size"));
+                errors.push(error.context("disk usage"));
             }
             metadata.disk_usage = Some(results);
-        }
-        if let Some(settings) = rpc {
-            let mut results = Vec::new();
-            if let Err(error) = rpc::run(&binaries, db, &settings, &run_dir, &mut results) {
-                errors.push(error.context("RPC load"));
-            }
-            metadata.rpc = Some(RpcResults { settings, results });
         }
     }
 

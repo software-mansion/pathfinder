@@ -222,12 +222,12 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
 
-    if let Some(disk_usage) = &m.disk_usage {
-        section(out, "Disk usage", &disk_usage::section(disk_usage))?;
-    }
     if let Some(rpc) = &m.rpc {
         let labels = m.builds.iter().map(|build| build.label.as_str());
         section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
+    }
+    if let Some(disk_usage) = &m.disk_usage {
+        section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
     Ok(())
 }

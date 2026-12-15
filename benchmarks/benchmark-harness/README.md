@@ -16,6 +16,22 @@ bench run \
 
 See `bench run --help` for all options.
 
+### RPC load
+
+Measures how fast Pathfinder answers JSON-RPC requests, method by method.
+
+Each method runs for 30 s after a 10 s warmup, twice:
+- with one client, which gives its latency (p50, p99),
+- with one client per CPU at once, which gives its throughput (requests per second).
+
+Requests are built from blocks sampled from `--rpc-blocks` with `--rpc-seed`, and saved in `corpus/`.
+Every binary gets the same requests, and must answer all of them.
+Old blocks don't change, so the same seed and range give the same requests on newer snapshots.
+
+`starknet_getEvents` is measured twice, with an address and key filter over 100 blocks, and with a key only filter over 1000 blocks.
+Traces aren't cached (`--rpc.block-trace-cache-size 1`), so the trace methods execute the transactions.
+A request without a result counts as an error, and the report marks a method with errors as invalid.
+
 ### Disk usage
 
 `table-sizes` reports how big each table and index is once a binary has
@@ -34,22 +50,6 @@ Merkle trie state older than `--storage.state-tries` keeps. Each binary syncs on
 the copy it has already opened, so a migration runs once.
 
 Both compare every binary with the first one, the baseline.
-
-### RPC load
-
-Measures how fast Pathfinder answers JSON-RPC requests, method by method.
-
-Each method runs for 30 s after a 10 s warmup, twice:
-- with one client, which gives its latency (p50, p99),
-- with one client per CPU at once, which gives its throughput (requests per second).
-
-Requests are built from blocks sampled from `--rpc-blocks` with `--rpc-seed`, and saved in `corpus/`.
-Every binary gets the same requests, and must answer all of them.
-Old blocks don't change, so the same seed and range give the same requests on newer snapshots.
-
-`starknet_getEvents` is measured twice, with an address and key filter over 100 blocks, and with a key only filter over 1000 blocks.
-Traces aren't cached (`--rpc.block-trace-cache-size 1`), so the trace methods execute the transactions.
-A request without a result counts as an error, and the report marks a method with errors as invalid.
 
 ## Output
 
