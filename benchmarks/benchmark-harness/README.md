@@ -18,24 +18,19 @@ See `bench run --help` for all options.
 
 ### RPC load
 
-Each JSON-RPC method gets requests of its own, e.g.
-`starknet_traceTransaction`. `starknet_getEvents` is measured twice, once
-with `(address + key)` for one contract's events over 100 blocks, and once with
-`(key only)` for events from any contract over 1000 blocks. After a warmup each
-method is measured for `--rpc-seconds` (30) with one client, which gives plain
-latency, then as long with one client per logical CPU at once, which gives
-throughput. A request without a JSON-RPC result counts as an error, and the
-report marks a method with errors as invalid. The report compares every binary
-with the first one, the baseline. A node that exits during the load stops the
-run. Nodes keep no traces in memory (`--rpc.block-trace-cache-size 1`), so the
-trace methods execute the transactions instead of reading the cache.
+Measures how fast Pathfinder answers JSON-RPC requests, method by method.
 
-The first binary builds the requests from blocks of the database, picked
-with `--rpc-seed` (1) from `--rpc-blocks FROM..TO` (a fixed range on mainnet
-and testnet, required on integration), plus some older blocks for the read
-methods. Only requests the node answers are kept. Old blocks don't change, so
-the same seed and range give the same requests on newer snapshots too. Every
-other binary must answer all of them before it's measured.
+Each method runs for 30 s after a 10 s warmup, twice:
+- with one client, which gives its latency (p50, p99),
+- with one client per CPU at once, which gives its throughput (requests per second).
+
+Requests are built from blocks sampled from `--rpc-blocks` with `--rpc-seed`, and saved in `corpus/`.
+Every binary gets the same requests, and must answer all of them.
+Old blocks don't change, so the same seed and range give the same requests on newer snapshots.
+
+`starknet_getEvents` is measured twice, with an address and key filter over 100 blocks, and with a key only filter over 1000 blocks.
+Traces aren't cached (`--rpc.block-trace-cache-size 1`), so the trace methods execute the transactions.
+A request without a result counts as an error, and the report marks a method with errors as invalid.
 
 ## Output
 
