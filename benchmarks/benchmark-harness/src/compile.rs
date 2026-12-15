@@ -72,6 +72,7 @@ pub struct ClassResult {
     pub builds: Vec<CompileTimes>,
 }
 
+/// One build's compilation times for a class.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompileTimes {
     pub label: String,
