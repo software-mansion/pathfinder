@@ -1,4 +1,4 @@
-mod db_size;
+mod disk_usage;
 mod metadata;
 pub mod node;
 mod report;

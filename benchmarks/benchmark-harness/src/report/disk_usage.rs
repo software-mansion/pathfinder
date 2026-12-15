@@ -1,4 +1,4 @@
-//! The database section: a summary per build, then the sizes of the tables
+//! The disk usage section: a summary per build, then the sizes of the tables
 //! and indexes and how much they grow.
 
 use std::cmp::Reverse;
@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::{build_labels, table};
-use crate::db_size::{DbSize, DbSizeResults, ObjectSize, Sizes, GROWTH_BLOCKS};
+use crate::disk_usage::{DiskUsage, DiskUsageResults, ObjectSize, Sizes, GROWTH_BLOCKS};
 
-pub(super) fn section(results: &DbSizeResults) -> String {
+pub(super) fn section(results: &DiskUsageResults) -> String {
     let Some(baseline) = results.builds.first() else {
         return "No results.".into();
     };
@@ -27,7 +27,7 @@ pub(super) fn section(results: &DbSizeResults) -> String {
 }
 
 /// A row per build with the change of its data and how fast it grows.
-fn summary(results: &DbSizeResults) -> String {
+fn summary(results: &DiskUsageResults) -> String {
     let builds = &results.builds;
     let baseline = &builds[0];
     let mut header = vec!["Label"];
@@ -77,7 +77,7 @@ fn summary(results: &DbSizeResults) -> String {
 
 /// The tables and indexes that differ from the baseline, or a note that no
 /// build migrated the database.
-fn table_sizes(results: &DbSizeResults) -> String {
+fn table_sizes(results: &DiskUsageResults) -> String {
     let builds = &results.builds;
     let sizes: Vec<&Sizes> = builds
         .iter()
@@ -92,7 +92,7 @@ fn table_sizes(results: &DbSizeResults) -> String {
             &table(header, rows),
         )
     };
-    let (migrated, kept): (Vec<&DbSize>, Vec<&DbSize>) = builds
+    let (migrated, kept): (Vec<&DiskUsage>, Vec<&DiskUsage>) = builds
         .iter()
         .partition(|build| build.revision != results.snapshot_revision);
 
@@ -151,9 +151,9 @@ fn table_sizes(results: &DbSizeResults) -> String {
 }
 
 /// The tables and indexes that grew, per 1000 blocks.
-fn table_growth(results: &DbSizeResults) -> String {
+fn table_growth(results: &DiskUsageResults) -> String {
     // Not those whose sync failed.
-    let builds: Vec<&DbSize> = results
+    let builds: Vec<&DiskUsage> = results
         .builds
         .iter()
         .filter(|build| build.table_growth.is_some())
@@ -207,7 +207,7 @@ fn table_growth(results: &DbSizeResults) -> String {
 }
 
 /// Whether any build synced, so the report has growth.
-fn has_growth(results: &DbSizeResults) -> bool {
+fn has_growth(results: &DiskUsageResults) -> bool {
     results
         .builds
         .iter()
@@ -273,11 +273,11 @@ fn header(labels: Vec<&str>) -> Vec<String> {
         .collect()
 }
 
-fn labels(builds: &[DbSize]) -> Vec<&str> {
+fn labels(builds: &[DiskUsage]) -> Vec<&str> {
     builds.iter().map(|build| build.label.as_str()).collect()
 }
 
-fn growth_per_1000_blocks(build: &DbSize) -> Option<f64> {
+fn growth_per_1000_blocks(build: &DiskUsage) -> Option<f64> {
     let growth = build.table_growth.as_ref()?;
     Some(per_1000_blocks(growth.sizes.used_bytes(), growth.blocks))
 }
@@ -327,7 +327,7 @@ fn format_bytes(value: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db_size::Growth;
+    use crate::disk_usage::Growth;
 
     const GIB: i64 = 1 << 30;
     const MIB: i64 = 1 << 20;
@@ -359,8 +359,8 @@ mod tests {
         }
     }
 
-    fn build(label: &str, revision: i64, existing: Sizes, growth: Sizes) -> DbSize {
-        DbSize {
+    fn build(label: &str, revision: i64, existing: Sizes, growth: Sizes) -> DiskUsage {
+        DiskUsage {
             label: label.into(),
             revision,
             table_sizes: Some(existing),
@@ -372,8 +372,8 @@ mod tests {
         }
     }
 
-    fn results(builds: Vec<DbSize>) -> DbSizeResults {
-        DbSizeResults {
+    fn results(builds: Vec<DiskUsage>) -> DiskUsageResults {
+        DiskUsageResults {
             snapshot_revision: 77,
             snapshot_latest_block: 19_269_363,
             builds,
@@ -381,7 +381,7 @@ mod tests {
     }
 
     /// Collapse the padding, so assertions don't depend on column widths.
-    fn render(results: &DbSizeResults) -> String {
+    fn render(results: &DiskUsageResults) -> String {
         section(results)
             .lines()
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))

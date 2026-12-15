@@ -16,7 +16,7 @@ bench run \
 
 See `bench run --help` for all options.
 
-### Database size
+### Disk usage
 
 `table-sizes` reports how big each table and index is once a binary has
 opened the database. A binary that migrates it changes the existing data, so

@@ -1,4 +1,4 @@
-//! Database size. How big each table and index of the existing data is once a
+//! Disk usage. How big each table and index of the existing data is once a
 //! build has opened it, which shows what its migrations do, and how much each
 //! one grows per new block, which shows how it writes new data.
 
@@ -17,19 +17,19 @@ pub const GROWTH_BLOCKS: u64 = 2000;
 /// Longest a node may take to sync them.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// The database size results of a run.
+/// The disk usage results of a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DbSizeResults {
+pub struct DiskUsageResults {
     /// Schema revision of the database the builds start on.
     pub snapshot_revision: i64,
     /// Its latest block.
     pub snapshot_latest_block: u64,
-    pub builds: Vec<DbSize>,
+    pub builds: Vec<DiskUsage>,
 }
 
-/// The database size of one build.
+/// The disk usage of one build.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DbSize {
+pub struct DiskUsage {
     pub label: String,
     /// Schema revision once the build has opened the database. A different
     /// one than the database had means it migrated it.
@@ -73,7 +73,7 @@ pub struct ObjectSize {
     pub bytes: i64,
 }
 
-impl DbSizeResults {
+impl DiskUsageResults {
     /// The revision and latest block of `db`, with no builds yet.
     pub fn new(db: &Database<'_>) -> Result<Self> {
         let snapshot = open_snapshot(db.path)?;
@@ -126,7 +126,7 @@ pub fn run(
     table_sizes: bool,
     table_growth: bool,
     run_dir: &Path,
-    results: &mut DbSizeResults,
+    results: &mut DiskUsageResults,
 ) -> Result<()> {
     let snapshot = open_snapshot(db.path)?;
     let (snapshot_revision, snapshot_latest_block) =
@@ -159,7 +159,7 @@ pub fn run(
         drop(copy);
 
         // Added before syncing, so the sizes are kept if syncing fails.
-        results.builds.push(DbSize {
+        results.builds.push(DiskUsage {
             label: label.clone(),
             revision,
             table_sizes: table_sizes.then(|| sizes.clone()),

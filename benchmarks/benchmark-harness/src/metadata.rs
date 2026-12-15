@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::db_size::DbSizeResults;
+use crate::disk_usage::DiskUsageResults;
 use crate::rpc::RpcResults;
 use crate::run::Binary;
 
@@ -40,7 +40,7 @@ pub struct RunMetadata {
     pub builds: Vec<Build>,
     pub machine: Machine,
     pub rpc: Option<RpcResults>,
-    pub db_size: Option<DbSizeResults>,
+    pub disk_usage: Option<DiskUsageResults>,
 }
 
 /// One measured Pathfinder build.
@@ -94,7 +94,7 @@ impl RunMetadata {
             builds,
             machine: Machine::collect()?,
             rpc: None,
-            db_size: None,
+            disk_usage: None,
         })
     }
 

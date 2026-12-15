@@ -13,7 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
-mod db_size;
+mod disk_usage;
 
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
@@ -222,8 +222,8 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
 
-    if let Some(db_size) = &m.db_size {
-        section(out, "Database", &db_size::section(db_size))?;
+    if let Some(disk_usage) = &m.disk_usage {
+        section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
     if let Some(rpc) = &m.rpc {
         let labels = m.builds.iter().map(|build| build.label.as_str());
@@ -384,7 +384,7 @@ mod tests {
                 gcp,
             },
             rpc: None,
-            db_size: None,
+            disk_usage: None,
         }
     }
 

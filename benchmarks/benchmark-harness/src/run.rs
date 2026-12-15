@@ -6,11 +6,11 @@ use clap::Args;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
-use crate::db_size::DbSizeResults;
+use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
-use crate::{db_size, report, rpc};
+use crate::{disk_usage, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -106,8 +106,8 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
         let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
         let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
         if table_sizes || table_growth {
-            let mut results = DbSizeResults::new(db)?;
-            if let Err(error) = db_size::run(
+            let mut results = DiskUsageResults::new(db)?;
+            if let Err(error) = disk_usage::run(
                 &binaries,
                 db,
                 table_sizes,
@@ -117,7 +117,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
             ) {
                 errors.push(error.context("database size"));
             }
-            metadata.db_size = Some(results);
+            metadata.disk_usage = Some(results);
         }
         if let Some(settings) = rpc {
             let mut results = Vec::new();
