@@ -31,6 +31,135 @@ const BALANCE_OF: &str = "0x2e4263afad30923c891518314c3c95dbe830a16874e8abc5777a
 /// Request bodies per method, in the order they are sent.
 pub type Corpus = BTreeMap<Method, Arc<[String]>>;
 
+/// A sampled block, with the data the requests are built from.
+struct Block {
+    number: u64,
+    /// The reply to `starknet_getBlockWithReceipts`.
+    block: Value,
+    /// The reply to `starknet_getStateUpdate`.
+    state_update: Value,
+}
+
+impl Block {
+    fn transactions(&self) -> impl Iterator<Item = &Value> {
+        array(&self.block["transactions"])
+    }
+
+    fn transaction_hashes(&self) -> impl Iterator<Item = &Value> {
+        self.transactions()
+            .map(|tx| &tx["receipt"]["transaction_hash"])
+    }
+
+    fn senders(&self) -> impl Iterator<Item = &Value> {
+        self.transactions()
+            .map(|tx| &tx["transaction"]["sender_address"])
+            .filter(|sender| !sender.is_null())
+    }
+
+    /// V3 invokes whose sender has no earlier transaction in the block, so
+    /// their nonce matches the state before the block.
+    fn first_invokes(&self) -> impl Iterator<Item = Value> + '_ {
+        let mut senders = HashSet::new();
+        self.transactions().filter_map(move |tx| {
+            let tx = &tx["transaction"];
+            let first = senders.insert(tx["sender_address"].to_string());
+            if !first || tx["type"] != "INVOKE" || tx["version"] != "0x3" {
+                return None;
+            }
+            let mut tx = tx.clone();
+            tx.as_object_mut()?.remove("transaction_hash");
+            Some(tx)
+        })
+    }
+
+    fn events(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        self.transactions()
+            .flat_map(|tx| array(&tx["receipt"]["events"]))
+            .filter_map(|event| Some((&event["from_address"], event["keys"].get(0)?)))
+    }
+
+    fn storage_keys(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        array(&self.state_update["state_diff"]["storage_diffs"]).flat_map(|diff| {
+            array(&diff["storage_entries"]).map(move |entry| (&diff["address"], &entry["key"]))
+        })
+    }
+
+    /// Classes declared, deployed or replaced in the block.
+    fn class_hashes(&self) -> impl Iterator<Item = &Value> {
+        let diff = &self.state_update["state_diff"];
+        array(&diff["declared_classes"])
+            .chain(array(&diff["deployed_contracts"]))
+            .chain(array(&diff["replaced_classes"]))
+            .map(|entry| &entry["class_hash"])
+            .chain(array(&diff["deprecated_declared_classes"]))
+    }
+
+    fn nonce_updates(&self) -> impl Iterator<Item = &Value> {
+        array(&self.state_update["state_diff"]["nonces"]).map(|nonce| &nonce["contract_address"])
+    }
+}
+
+/// A plain JSON-RPC client for building the corpus. The measurements use
+/// goose.
+struct Client {
+    agent: ureq::Agent,
+    url: String,
+}
+
+impl Client {
+    fn new(base_url: &str) -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(300)))
+            // An error reply can come with any status, and its body is still
+            // JSON-RPC.
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: config.into(),
+            url: format!("{base_url}{RPC_PATH}"),
+        }
+    }
+
+    /// The whole reply, `result` or `error`.
+    fn send(&self, body: &str) -> Result<Value> {
+        let mut response = self
+            .agent
+            .post(&self.url)
+            .header("content-type", "application/json")
+            .send(body)
+            .with_context(|| format!("sending {body}"))?;
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(u64::MAX)
+            .read_to_string()?;
+        serde_json::from_str(&text).with_context(|| format!("parsing the reply to {body}"))
+    }
+
+    fn call(&self, method: &str, params: Value) -> Result<Value> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let mut reply = self.send(&body.to_string())?;
+        match reply.get_mut("result") {
+            Some(result) => Ok(result.take()),
+            None => bail!("{method} failed: {reply}"),
+        }
+    }
+
+    fn blocks(&self, numbers: Vec<u64>) -> Result<Vec<Block>> {
+        numbers
+            .into_iter()
+            .map(|number| {
+                let at = json!({"block_id": {"block_number": number}});
+                Ok(Block {
+                    number,
+                    block: self.call("starknet_getBlockWithReceipts", at.clone())?,
+                    state_update: self.call("starknet_getStateUpdate", at)?,
+                })
+            })
+            .collect()
+    }
+}
+
 /// Build the requests of every method from the node at `url`. Each one is
 /// sent once and kept only if it gets a result, so none of them fail on this
 /// database.
@@ -271,137 +400,8 @@ fn sample(rng: &mut ChaCha8Rng, range: std::ops::RangeInclusive<u64>, count: usi
     numbers
 }
 
-/// A sampled block, with the data the requests are built from.
-struct Block {
-    number: u64,
-    /// The reply to `starknet_getBlockWithReceipts`.
-    block: Value,
-    /// The reply to `starknet_getStateUpdate`.
-    state_update: Value,
-}
-
-impl Block {
-    fn transactions(&self) -> impl Iterator<Item = &Value> {
-        array(&self.block["transactions"])
-    }
-
-    fn transaction_hashes(&self) -> impl Iterator<Item = &Value> {
-        self.transactions()
-            .map(|tx| &tx["receipt"]["transaction_hash"])
-    }
-
-    fn senders(&self) -> impl Iterator<Item = &Value> {
-        self.transactions()
-            .map(|tx| &tx["transaction"]["sender_address"])
-            .filter(|sender| !sender.is_null())
-    }
-
-    /// V3 invokes whose sender has no earlier transaction in the block, so
-    /// their nonce matches the state before the block.
-    fn first_invokes(&self) -> impl Iterator<Item = Value> + '_ {
-        let mut senders = HashSet::new();
-        self.transactions().filter_map(move |tx| {
-            let tx = &tx["transaction"];
-            let first = senders.insert(tx["sender_address"].to_string());
-            if !first || tx["type"] != "INVOKE" || tx["version"] != "0x3" {
-                return None;
-            }
-            let mut tx = tx.clone();
-            tx.as_object_mut()?.remove("transaction_hash");
-            Some(tx)
-        })
-    }
-
-    fn events(&self) -> impl Iterator<Item = (&Value, &Value)> {
-        self.transactions()
-            .flat_map(|tx| array(&tx["receipt"]["events"]))
-            .filter_map(|event| Some((&event["from_address"], event["keys"].get(0)?)))
-    }
-
-    fn storage_keys(&self) -> impl Iterator<Item = (&Value, &Value)> {
-        array(&self.state_update["state_diff"]["storage_diffs"]).flat_map(|diff| {
-            array(&diff["storage_entries"]).map(move |entry| (&diff["address"], &entry["key"]))
-        })
-    }
-
-    /// Classes declared, deployed or replaced in the block.
-    fn class_hashes(&self) -> impl Iterator<Item = &Value> {
-        let diff = &self.state_update["state_diff"];
-        array(&diff["declared_classes"])
-            .chain(array(&diff["deployed_contracts"]))
-            .chain(array(&diff["replaced_classes"]))
-            .map(|entry| &entry["class_hash"])
-            .chain(array(&diff["deprecated_declared_classes"]))
-    }
-
-    fn nonce_updates(&self) -> impl Iterator<Item = &Value> {
-        array(&self.state_update["state_diff"]["nonces"]).map(|nonce| &nonce["contract_address"])
-    }
-}
-
 fn array(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
-}
-
-/// A plain JSON-RPC client for building the corpus. The measurements use
-/// goose.
-struct Client {
-    agent: ureq::Agent,
-    url: String,
-}
-
-impl Client {
-    fn new(base_url: &str) -> Self {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(std::time::Duration::from_secs(300)))
-            // An error reply can come with any status, and its body is still
-            // JSON-RPC.
-            .http_status_as_error(false)
-            .build();
-        Self {
-            agent: config.into(),
-            url: format!("{base_url}{RPC_PATH}"),
-        }
-    }
-
-    /// The whole reply, `result` or `error`.
-    fn send(&self, body: &str) -> Result<Value> {
-        let mut response = self
-            .agent
-            .post(&self.url)
-            .header("content-type", "application/json")
-            .send(body)
-            .with_context(|| format!("sending {body}"))?;
-        let text = response
-            .body_mut()
-            .with_config()
-            .limit(u64::MAX)
-            .read_to_string()?;
-        serde_json::from_str(&text).with_context(|| format!("parsing the reply to {body}"))
-    }
-
-    fn call(&self, method: &str, params: Value) -> Result<Value> {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let mut reply = self.send(&body.to_string())?;
-        match reply.get_mut("result") {
-            Some(result) => Ok(result.take()),
-            None => bail!("{method} failed: {reply}"),
-        }
-    }
-
-    fn blocks(&self, numbers: Vec<u64>) -> Result<Vec<Block>> {
-        numbers
-            .into_iter()
-            .map(|number| {
-                let at = json!({"block_id": {"block_number": number}});
-                Ok(Block {
-                    number,
-                    block: self.call("starknet_getBlockWithReceipts", at.clone())?,
-                    state_update: self.call("starknet_getStateUpdate", at)?,
-                })
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]

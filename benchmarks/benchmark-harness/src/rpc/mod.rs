@@ -43,16 +43,6 @@ pub struct RpcArgs {
     pub rpc_seconds: u64,
 }
 
-/// `RpcArgs` with the defaults filled in, recorded in the metadata.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Settings {
-    pub seed: u64,
-    pub blocks: BlockRange,
-    pub seconds: u64,
-    /// Clients in the concurrent phase.
-    pub clients: usize,
-}
-
 impl RpcArgs {
     pub fn resolve(&self, starknet_network: StarknetNetwork) -> Result<Settings> {
         let blocks = self
@@ -68,19 +58,14 @@ impl RpcArgs {
     }
 }
 
-/// Some 100 000 blocks from late 2026, held by every snapshot since.
-fn default_blocks(starknet_network: StarknetNetwork) -> Option<BlockRange> {
-    match starknet_network {
-        StarknetNetwork::Mainnet => Some(BlockRange {
-            from: 18_900_000,
-            to: 18_999_999,
-        }),
-        StarknetNetwork::SepoliaTestnet => Some(BlockRange {
-            from: 19_000_000,
-            to: 19_099_999,
-        }),
-        StarknetNetwork::SepoliaIntegration => None,
-    }
+/// `RpcArgs` with the defaults filled in, recorded in the metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub seed: u64,
+    pub blocks: BlockRange,
+    pub seconds: u64,
+    /// Clients in the concurrent phase.
+    pub clients: usize,
 }
 
 /// The RPC results of a run.
@@ -103,6 +88,40 @@ impl MethodResult {
     /// Errors of both phases.
     pub fn errors(&self) -> usize {
         self.sequential.errors + self.concurrent.errors
+    }
+}
+
+/// Blocks `from..=to`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockRange {
+    pub from: u64,
+    pub to: u64,
+}
+
+impl FromStr for BlockRange {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, String> {
+        let (from, to) = value
+            .split_once("..")
+            .ok_or("expected FROM..TO, e.g. 1000..2000")?;
+        let parse = |n: &str| n.parse::<u64>().map_err(|e| format!("{n}: {e}"));
+        let range = Self {
+            from: parse(from)?,
+            to: parse(to)?,
+        };
+        // Requests that execute run on the state before the block, and block
+        // 0 has none.
+        if range.from == 0 || range.from > range.to {
+            return Err("expected 0 < FROM <= TO".into());
+        }
+        Ok(range)
+    }
+}
+
+impl fmt::Display for BlockRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}..{}", self.from, self.to)
     }
 }
 
@@ -160,37 +179,18 @@ pub fn run(
     Ok(())
 }
 
-/// Blocks `from..=to`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BlockRange {
-    pub from: u64,
-    pub to: u64,
-}
-
-impl FromStr for BlockRange {
-    type Err = String;
-
-    fn from_str(value: &str) -> Result<Self, String> {
-        let (from, to) = value
-            .split_once("..")
-            .ok_or("expected FROM..TO, e.g. 1000..2000")?;
-        let parse = |n: &str| n.parse::<u64>().map_err(|e| format!("{n}: {e}"));
-        let range = Self {
-            from: parse(from)?,
-            to: parse(to)?,
-        };
-        // Requests that execute run on the state before the block, and block
-        // 0 has none.
-        if range.from == 0 || range.from > range.to {
-            return Err("expected 0 < FROM <= TO".into());
-        }
-        Ok(range)
-    }
-}
-
-impl fmt::Display for BlockRange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}..{}", self.from, self.to)
+/// Some 100 000 blocks from late 2026, held by every snapshot since.
+fn default_blocks(starknet_network: StarknetNetwork) -> Option<BlockRange> {
+    match starknet_network {
+        StarknetNetwork::Mainnet => Some(BlockRange {
+            from: 18_900_000,
+            to: 18_999_999,
+        }),
+        StarknetNetwork::SepoliaTestnet => Some(BlockRange {
+            from: 19_000_000,
+            to: 19_099_999,
+        }),
+        StarknetNetwork::SepoliaIntegration => None,
     }
 }
 

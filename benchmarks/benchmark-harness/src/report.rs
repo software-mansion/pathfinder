@@ -13,108 +13,6 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
-/// Write `report.md` into the run directory.
-pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
-    let path = run_dir.join("report.md");
-    std::fs::write(&path, render(metadata)).with_context(|| format!("writing {}", path.display()))
-}
-
-pub fn render(metadata: &RunMetadata) -> String {
-    let mut out = String::new();
-    let _ = write_report(&mut out, metadata);
-    out
-}
-
-fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
-    writeln!(out, "# Benchmark run")?;
-
-    let mut run = vec![["Started".to_string(), format_time(m.started_at)]];
-    if let Some(finished_at) = m.finished_at {
-        run.push(["Finished".into(), format_time(finished_at)]);
-    }
-    if let Some(duration_s) = m.duration_s {
-        run.push(["Duration".into(), format!("{duration_s:.1} s")]);
-    }
-    run.push(["Harness commit".into(), code(&m.harness_commit)]);
-    run.push(["Metadata schema".into(), m.schema_version.to_string()]);
-    section(out, "Run", &table(["Field", "Value"], run))?;
-
-    let builds = m.builds.iter().map(|build| {
-        [
-            build.label.clone(),
-            build.commit.as_deref().map_or("-".into(), code),
-        ]
-    });
-    section(out, "Builds", &table(["Label", "Commit"], builds))?;
-
-    let machine = &m.machine;
-    let mut rows = vec![
-        ["OS".to_string(), or_unknown(machine.os.as_deref())],
-        ["Kernel".into(), or_unknown(machine.kernel.as_deref())],
-        ["Architecture".into(), machine.arch.clone()],
-        ["CPU".into(), or_unknown(machine.cpu_model.as_deref())],
-        [
-            "CPU cores".into(),
-            format!(
-                "{} logical, {} physical",
-                machine.cpu_logical_count,
-                machine
-                    .cpu_physical_count
-                    .map_or("unknown".into(), |count| count.to_string()),
-            ),
-        ],
-        ["Memory".into(), format!("{} MiB", machine.memory_total_mib)],
-    ];
-    match &machine.gcp {
-        Some(gcp) => rows.extend([
-            ["GCP machine type".into(), gcp.machine_type.clone()],
-            ["GCP zone".into(), gcp.zone.clone()],
-            ["GCP CPU platform".into(), gcp.cpu_platform.clone()],
-        ]),
-        None => rows.push(["GCP".into(), "not on GCP".into()]),
-    }
-    section(out, "Machine", &table(["Field", "Value"], rows))?;
-
-    if !m.context.is_empty() {
-        let context = m
-            .context
-            .iter()
-            .map(|(key, value)| [key.clone(), value.clone()]);
-        section(out, "Context", &table(["Key", "Value"], context))?;
-    }
-
-    if let Some(rpc) = &m.rpc {
-        let labels = m.builds.iter().map(|build| build.label.as_str());
-        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
-    }
-    Ok(())
-}
-
-fn ms(value: f64) -> String {
-    format!("{value:.2} ms")
-}
-
-/// Any error makes the timings incomparable, so it can't be missed.
-fn errors_cell(count: usize) -> String {
-    match count {
-        0 => "0".into(),
-        _ => format!("{count}, invalid"),
-    }
-}
-
-fn per_s(value: f64) -> String {
-    format!("{value:.0}")
-}
-
-/// A metric with a comparison table of its own.
-struct KeyMetric {
-    title: &'static str,
-    /// Measured with all clients, not just one.
-    concurrent: bool,
-    value: fn(&MethodResult) -> f64,
-    format: fn(f64) -> String,
-}
-
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
         title: "Latency p50",
@@ -136,49 +34,13 @@ const KEY_METRICS: [KeyMetric; 3] = [
     },
 ];
 
-/// "1 client" or "8 clients".
-fn clients(count: usize) -> String {
-    match count {
-        1 => "1 client".into(),
-        _ => format!("{count} clients"),
-    }
-}
-
-/// The key metrics compared across builds, then all the numbers, collapsed.
-fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
-    let settings = &rpc.settings;
-    let results = RpcTable::new(rpc, labels);
-    let mut out = format!(
-        "Each method ran {} s with 1 client, which gives its latency, then {} s with {} at once, \
-         which gives its throughput. Requests from blocks {}, seed {}, in `corpus/`. Changes are \
-         against the baseline. A method with errors is invalid.\n",
-        settings.seconds,
-        settings.seconds,
-        clients(settings.clients),
-        settings.blocks,
-        settings.seed,
-    );
-    for metric in &KEY_METRICS {
-        let count = if metric.concurrent {
-            settings.clients
-        } else {
-            1
-        };
-        let _ = write!(
-            out,
-            "\n### {}, {}\n\n{}\n",
-            metric.title,
-            clients(count),
-            results.compare(metric)
-        );
-    }
-    let _ = write!(out, "\n### Errors\n\n{}\n", results.errors());
-    let _ = write!(
-        out,
-        "\n<details><summary>All results</summary>\n\n{}\n\n</details>",
-        results.all(settings.clients)
-    );
-    out
+/// A metric with a comparison table of its own.
+struct KeyMetric {
+    title: &'static str,
+    /// Measured with all clients, not just one.
+    concurrent: bool,
+    value: fn(&MethodResult) -> f64,
+    format: fn(f64) -> String,
 }
 
 /// The RPC results by method and build.
@@ -290,6 +152,144 @@ impl<'a> RpcTable<'a> {
         });
         table(header, rows)
     }
+}
+
+/// Write `report.md` into the run directory.
+pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
+    let path = run_dir.join("report.md");
+    std::fs::write(&path, render(metadata)).with_context(|| format!("writing {}", path.display()))
+}
+
+pub fn render(metadata: &RunMetadata) -> String {
+    let mut out = String::new();
+    let _ = write_report(&mut out, metadata);
+    out
+}
+
+fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
+    writeln!(out, "# Benchmark run")?;
+
+    let mut run = vec![["Started".to_string(), format_time(m.started_at)]];
+    if let Some(finished_at) = m.finished_at {
+        run.push(["Finished".into(), format_time(finished_at)]);
+    }
+    if let Some(duration_s) = m.duration_s {
+        run.push(["Duration".into(), format!("{duration_s:.1} s")]);
+    }
+    run.push(["Harness commit".into(), code(&m.harness_commit)]);
+    run.push(["Metadata schema".into(), m.schema_version.to_string()]);
+    section(out, "Run", &table(["Field", "Value"], run))?;
+
+    let builds = m.builds.iter().map(|build| {
+        [
+            build.label.clone(),
+            build.commit.as_deref().map_or("-".into(), code),
+        ]
+    });
+    section(out, "Builds", &table(["Label", "Commit"], builds))?;
+
+    let machine = &m.machine;
+    let mut rows = vec![
+        ["OS".to_string(), or_unknown(machine.os.as_deref())],
+        ["Kernel".into(), or_unknown(machine.kernel.as_deref())],
+        ["Architecture".into(), machine.arch.clone()],
+        ["CPU".into(), or_unknown(machine.cpu_model.as_deref())],
+        [
+            "CPU cores".into(),
+            format!(
+                "{} logical, {} physical",
+                machine.cpu_logical_count,
+                machine
+                    .cpu_physical_count
+                    .map_or("unknown".into(), |count| count.to_string()),
+            ),
+        ],
+        ["Memory".into(), format!("{} MiB", machine.memory_total_mib)],
+    ];
+    match &machine.gcp {
+        Some(gcp) => rows.extend([
+            ["GCP machine type".into(), gcp.machine_type.clone()],
+            ["GCP zone".into(), gcp.zone.clone()],
+            ["GCP CPU platform".into(), gcp.cpu_platform.clone()],
+        ]),
+        None => rows.push(["GCP".into(), "not on GCP".into()]),
+    }
+    section(out, "Machine", &table(["Field", "Value"], rows))?;
+
+    if !m.context.is_empty() {
+        let context = m
+            .context
+            .iter()
+            .map(|(key, value)| [key.clone(), value.clone()]);
+        section(out, "Context", &table(["Key", "Value"], context))?;
+    }
+
+    if let Some(rpc) = &m.rpc {
+        let labels = m.builds.iter().map(|build| build.label.as_str());
+        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
+    }
+    Ok(())
+}
+
+fn ms(value: f64) -> String {
+    format!("{value:.2} ms")
+}
+
+/// Any error makes the timings incomparable, so it can't be missed.
+fn errors_cell(count: usize) -> String {
+    match count {
+        0 => "0".into(),
+        _ => format!("{count}, invalid"),
+    }
+}
+
+fn per_s(value: f64) -> String {
+    format!("{value:.0}")
+}
+
+/// "1 client" or "8 clients".
+fn clients(count: usize) -> String {
+    match count {
+        1 => "1 client".into(),
+        _ => format!("{count} clients"),
+    }
+}
+
+/// The key metrics compared across builds, then all the numbers, collapsed.
+fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
+    let settings = &rpc.settings;
+    let results = RpcTable::new(rpc, labels);
+    let mut out = format!(
+        "Each method ran {} s with 1 client, which gives its latency, then {} s with {} at once, \
+         which gives its throughput. Requests from blocks {}, seed {}, in `corpus/`. Changes are \
+         against the baseline. A method with errors is invalid.\n",
+        settings.seconds,
+        settings.seconds,
+        clients(settings.clients),
+        settings.blocks,
+        settings.seed,
+    );
+    for metric in &KEY_METRICS {
+        let count = if metric.concurrent {
+            settings.clients
+        } else {
+            1
+        };
+        let _ = write!(
+            out,
+            "\n### {}, {}\n\n{}\n",
+            metric.title,
+            clients(count),
+            results.compare(metric)
+        );
+    }
+    let _ = write!(out, "\n### Errors\n\n{}\n", results.errors());
+    let _ = write!(
+        out,
+        "\n<details><summary>All results</summary>\n\n{}\n\n</details>",
+        results.all(settings.clients)
+    );
+    out
 }
 
 /// `value`, and how it changed from `baseline` if there is one.
