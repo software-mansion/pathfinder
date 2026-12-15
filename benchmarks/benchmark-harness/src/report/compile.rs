@@ -4,6 +4,22 @@
 use super::{build_labels, table, with_change};
 use crate::compile::{ClassResult, CompileResults, CompileTimes, MEASURED_RUNS, WARMUP_RUNS};
 
+/// One build's times for a class, in milliseconds.
+struct Times {
+    median: f64,
+    std_dev: f64,
+}
+
+impl Times {
+    fn new(build: &CompileTimes) -> Self {
+        let times: Vec<f64> = build.times_s.iter().map(|time| time * 1000.0).collect();
+        Self {
+            median: median(&times),
+            std_dev: std_dev(&times),
+        }
+    }
+}
+
 pub(super) fn section(results: &CompileResults) -> String {
     let labels: Vec<&str> = results.classes[0]
         .builds
@@ -46,22 +62,6 @@ fn source(class: &ClassResult) -> String {
     match &class.revision {
         Some(revision) => format!("[{}]({github}/tree/{revision}) ({revision})", class.repo),
         None => format!("[{}]({github})", class.repo),
-    }
-}
-
-/// One build's times for a class, in milliseconds.
-struct Times {
-    median: f64,
-    std_dev: f64,
-}
-
-impl Times {
-    fn new(build: &CompileTimes) -> Self {
-        let times: Vec<f64> = build.times_s.iter().map(|time| time * 1000.0).collect();
-        Self {
-            median: median(&times),
-            std_dev: std_dev(&times),
-        }
     }
 }
 
