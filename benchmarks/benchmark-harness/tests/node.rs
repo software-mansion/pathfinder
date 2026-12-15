@@ -6,7 +6,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use benchmark_harness::node::{Addresses, Database, Node, StarknetNetwork};
+use benchmark_harness::node::{Addresses, Database, Node, StarknetNetwork, SyncMode};
 use rustix::process::{test_kill_process, Pid};
 
 type Test = fn(&Path);
@@ -92,7 +92,7 @@ fn start_with(dir: &Path, mode: &str, addresses: Addresses) -> anyhow::Result<No
         data_dir(dir),
         addresses,
         &dir.join("node.log"),
-        false,
+        SyncMode::Off,
     )
 }
 

@@ -69,6 +69,23 @@ pub struct Addresses {
     pub rpc: SocketAddr,
 }
 
+/// Whether a node syncs new blocks. Not `Sync`, which would hide the trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    Off,
+    /// From the public feeder gateway of its network.
+    On,
+}
+
+impl SyncMode {
+    fn flag_value(self) -> &'static str {
+        match self {
+            Self::Off => "false",
+            Self::On => "true",
+        }
+    }
+}
+
 /// A running Pathfinder on its own copy of the database. Dropping it stops the
 /// process and removes the copy, also on errors and panics.
 pub struct Node {
@@ -86,7 +103,7 @@ impl Node {
         data_dir: PathBuf,
         addresses: Addresses,
         log: &Path,
-        sync: bool,
+        sync: SyncMode,
     ) -> Result<Self> {
         // Otherwise a leftover node would answer for this one.
         for address in [addresses.monitor, addresses.rpc] {
@@ -103,7 +120,7 @@ impl Node {
             .arg("--data-directory")
             .arg(&data_dir.0)
             .args(["--network", db.starknet_network.name()])
-            .args(["--sync.enable", &sync.to_string()])
+            .args(["--sync.enable", sync.flag_value()])
             .args(["--monitor-address", &addresses.monitor.to_string()])
             .args(["--http-rpc", &addresses.rpc.to_string()])
             // Otherwise traces of the few blocks the requests use stay cached,
@@ -217,16 +234,16 @@ impl Drop for DataDir {
 /// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
 /// until it is ready.
 pub fn start(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
-    start_with(binary, db, log, false)
+    start_with(binary, db, log, SyncMode::Off)
 }
 
 /// Like `start`, but the node syncs new blocks from the public feeder
 /// gateway of its network.
 pub fn start_syncing(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
-    start_with(binary, db, log, true)
+    start_with(binary, db, log, SyncMode::On)
 }
 
-fn start_with(binary: &Binary, db: &Database<'_>, log: &Path, sync: bool) -> Result<Node> {
+fn start_with(binary: &Binary, db: &Database<'_>, log: &Path, sync: SyncMode) -> Result<Node> {
     drop_page_cache();
     let data_dir = db
         .path
