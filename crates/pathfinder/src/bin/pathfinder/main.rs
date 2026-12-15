@@ -613,6 +613,8 @@ Hint: This is usually caused by exceeding the file descriptor limit of your syst
 }
 
 fn compile_main(config: CompileConfig) -> anyhow::Result<()> {
+    // DUMMY, for testing the benchmarks only.
+    std::thread::sleep(std::time::Duration::from_millis(100));
     use std::io::{Read, Write};
 
     const SIERRA_DEFINITION_SIZE_ESTIMATE: usize = 400 * 1024; // 400 KiB

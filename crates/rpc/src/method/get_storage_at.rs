@@ -63,6 +63,8 @@ pub async fn get_storage_at(
     let pending = context.pending_data.resolve_by_id(input.block_id).await?;
     let jh = util::task::spawn_blocking(move |_| {
         let _g = span.enter();
+        // DUMMY, for testing the benchmarks only.
+        std::thread::sleep(std::time::Duration::from_millis(1));
 
         let include_last_update_block = input
             .response_flags

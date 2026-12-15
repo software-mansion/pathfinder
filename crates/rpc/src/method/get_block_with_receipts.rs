@@ -64,6 +64,8 @@ pub async fn get_block_with_receipts(
     let pending_or_id = context.pending_data.resolve_or_id(input.block_id).await?;
     util::task::spawn_blocking(move |_| {
         let _g = span.enter();
+        // DUMMY, for testing the benchmarks only.
+        std::thread::sleep(std::time::Duration::from_millis(5));
 
         let include_proof_facts = input
             .response_flags

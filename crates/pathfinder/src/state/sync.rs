@@ -1267,6 +1267,8 @@ fn l2_update(
     // parallel contract state updates
     storage: Storage,
 ) -> anyhow::Result<L2Block> {
+    // DUMMY, for testing the benchmarks only.
+    std::thread::sleep(std::time::Duration::from_millis(50));
     let (storage_commitment, class_commitment) = update_starknet_state(
         transaction,
         block.state_update().as_ref(),
