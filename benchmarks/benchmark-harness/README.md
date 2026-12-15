@@ -34,22 +34,13 @@ A request without a result counts as an error, and the report marks a method wit
 
 ### Disk usage
 
-`table-sizes` reports how big each table and index is once a binary has
-opened the database. A binary that migrates it changes the existing data, so
-this shows what a migration does. A binary that doesn't migrate it leaves the
-data as in the snapshot. The harness tells them apart by the schema revision
-Pathfinder keeps in the database, and reads the sizes with SQLite's `dbstat`,
-which reads the whole file.
+Measures how much disk Pathfinder's database takes.
 
-`table-growth` reports how much each table and index grows per 1000 new blocks.
-Each binary syncs 2000 blocks after the end of the database from the public
-feeder gateway of its network, which shows how it writes new data, e.g. a new
-format for new transactions only. The node keeps going until it's stopped, so it
-syncs a few more. A table can shrink, since the node also deletes rows, e.g.
-Merkle trie state older than `--storage.state-tries` keeps. Each binary syncs on
-the copy it has already opened, so a migration runs once.
+It has two scenarios:
+- `table-sizes`, the size of each table and index once Pathfinder has opened the snapshot, so a migration shows up as a change,
+- `table-growth`, how much each table and index grows per 1000 blocks, after syncing 2000 new blocks from the public feeder gateway.
 
-Both compare every binary with the first one, the baseline.
+A table can shrink, since the node also prunes old trie state, so some values can be negative.
 
 ## Output
 
