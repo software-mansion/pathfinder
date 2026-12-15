@@ -32,7 +32,7 @@ fn summary(results: &DbSizeResults) -> String {
     let baseline = &builds[0];
     let mut header = vec!["Label"];
     if baseline.table_sizes.is_some() {
-        header.push("Table sizes");
+        header.push("Existing data");
     }
     if has_growth(results) {
         header.push("Growth per 1000 blocks");
@@ -44,10 +44,13 @@ fn summary(results: &DbSizeResults) -> String {
         .map(|(i, (build, label))| {
             let mut row = vec![label];
             if let Some(sizes) = &build.table_sizes {
-                let mut cell = if build.revision == results.db_revision {
-                    format!("not migrated (revision {})", results.db_revision)
+                let mut cell = if build.revision == results.snapshot_revision {
+                    format!("not migrated (revision {})", results.snapshot_revision)
                 } else {
-                    format!("migrated {} -> {}", results.db_revision, build.revision)
+                    format!(
+                        "migrated {} -> {}",
+                        results.snapshot_revision, build.revision
+                    )
                 };
                 let used = sizes.used_bytes();
                 let base = baseline.table_sizes.as_ref().map(Sizes::used_bytes);
@@ -91,12 +94,12 @@ fn table_sizes(results: &DbSizeResults) -> String {
     };
     let (migrated, kept): (Vec<&DbSize>, Vec<&DbSize>) = builds
         .iter()
-        .partition(|build| build.revision != results.db_revision);
+        .partition(|build| build.revision != results.snapshot_revision);
 
     if migrated.is_empty() {
         return format!(
             "No build migrated the database, which stays at schema revision {}.\n\n{}",
-            results.db_revision,
+            results.snapshot_revision,
             all(&sizes[..1], &["Table/index".into(), "Size".into()], &[]),
         );
     }
@@ -106,7 +109,7 @@ fn table_sizes(results: &DbSizeResults) -> String {
         let _ = write!(
             out,
             "{} migrated the database from schema revision {} to {}. ",
-            build.label, results.db_revision, build.revision
+            build.label, results.snapshot_revision, build.revision
         );
     }
     if !kept.is_empty() {
@@ -194,7 +197,7 @@ fn table_growth(results: &DbSizeResults) -> String {
          and a few more before it stopped: {}. Free pages are left out, since a node reuses them. \
          A table can shrink, since a node also deletes rows, e.g. Merkle trie state older than it \
          keeps.\n\n{}",
-        results.latest_block,
+        results.snapshot_latest_block,
         synced.join(", "),
         table(
             header(builds.iter().map(|build| build.label.as_str()).collect()),
@@ -291,11 +294,11 @@ fn details(summary: &str, body: &str) -> String {
 /// `33.80 GiB (-7.40 GiB, -18%)`.
 fn size_with_change(value: f64, baseline: Option<f64>) -> String {
     let Some(baseline) = baseline.filter(|&baseline| baseline != value) else {
-        return bytes(value);
+        return format_bytes(value);
     };
     match size_change(value, baseline) {
-        (difference, Some(percent)) => format!("{} ({difference}, {percent})", bytes(value)),
-        (difference, None) => format!("{} ({difference})", bytes(value)),
+        (difference, Some(percent)) => format!("{} ({difference}, {percent})", format_bytes(value)),
+        (difference, None) => format!("{} ({difference})", format_bytes(value)),
     }
 }
 
@@ -303,14 +306,14 @@ fn size_with_change(value: f64, baseline: Option<f64>) -> String {
 fn size_change(value: f64, baseline: f64) -> (String, Option<String>) {
     let difference = value - baseline;
     let sign = if difference < 0.0 { "-" } else { "+" };
-    let difference = format!("{sign}{}", bytes(difference.abs()));
+    let difference = format!("{sign}{}", format_bytes(difference.abs()));
     let percent = (baseline != 0.0)
         .then(|| format!("{:+}%", ((value / baseline - 1.0) * 100.0).round() as i64));
     (difference, percent)
 }
 
 /// In the largest unit that keeps it at 1 or more, e.g. `41.20 MiB`.
-fn bytes(value: f64) -> String {
+fn format_bytes(value: f64) -> String {
     const UNITS: [&str; 3] = ["GiB", "MiB", "KiB"];
     for (i, unit) in UNITS.iter().enumerate() {
         let size = (1u64 << (10 * (3 - i))) as f64;
@@ -371,8 +374,8 @@ mod tests {
 
     fn results(builds: Vec<DbSize>) -> DbSizeResults {
         DbSizeResults {
-            db_revision: 77,
-            latest_block: 19_269_363,
+            snapshot_revision: 77,
+            snapshot_latest_block: 19_269_363,
             builds,
         }
     }
@@ -461,8 +464,8 @@ mod tests {
 
     #[test]
     fn formats_sizes() {
-        assert_eq!(bytes(512.0), "512 B");
-        assert_eq!(bytes(1536.0), "1.50 KiB");
+        assert_eq!(format_bytes(512.0), "512 B");
+        assert_eq!(format_bytes(1536.0), "1.50 KiB");
         assert_eq!(
             size_with_change(2.0 * GIB as f64, Some(GIB as f64)),
             "2.00 GiB (+1.00 GiB, +100%)"

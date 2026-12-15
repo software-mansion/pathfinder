@@ -21,9 +21,9 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbSizeResults {
     /// Schema revision of the database the builds start on.
-    pub db_revision: i64,
+    pub snapshot_revision: i64,
     /// Its latest block.
-    pub latest_block: u64,
+    pub snapshot_latest_block: u64,
     pub builds: Vec<DbSize>,
 }
 
@@ -76,10 +76,10 @@ pub struct ObjectSize {
 impl DbSizeResults {
     /// The revision and latest block of `db`, with no builds yet.
     pub fn new(db: &Database<'_>) -> Result<Self> {
-        let snapshot = open_immutable(db.path)?;
+        let snapshot = open_snapshot(db.path)?;
         Ok(Self {
-            db_revision: schema_revision(&snapshot)?,
-            latest_block: latest_block(&snapshot)?,
+            snapshot_revision: schema_revision(&snapshot)?,
+            snapshot_latest_block: latest_block(&snapshot)?,
             builds: Vec::new(),
         })
     }
@@ -128,8 +128,9 @@ pub fn run(
     run_dir: &Path,
     results: &mut DbSizeResults,
 ) -> Result<()> {
-    let snapshot = open_immutable(db.path)?;
-    let (db_revision, latest_block) = (results.db_revision, results.latest_block);
+    let snapshot = open_snapshot(db.path)?;
+    let (snapshot_revision, snapshot_latest_block) =
+        (results.snapshot_revision, results.snapshot_latest_block);
     // Read only if a build leaves the data as is, as it takes a while.
     let mut snapshot_sizes: Option<Sizes> = None;
 
@@ -138,25 +139,24 @@ pub fn run(
         let log = |name: &str| run_dir.join(format!("{}-{name}.log", sanitize_label(label)));
 
         eprintln!("Opening the database with {label}");
-        let (revision, sizes) = {
-            let mut node = node::start(binary, db, &log("db"))?;
-            node.stop(node::STOP_TIMEOUT)?;
-            let copy = open(node.db_path())?;
-            let revision = schema_revision(&copy)?;
-            let sizes = if revision == db_revision {
-                match &snapshot_sizes {
-                    Some(sizes) => sizes.clone(),
-                    None => {
-                        eprintln!("Reading the table sizes of the database");
-                        snapshot_sizes.insert(sizes(&snapshot)?).clone()
-                    }
+        // Kept for syncing, so a migration runs once.
+        let mut node = node::start(binary, db, &log("open"))?;
+        node.stop(node::STOP_TIMEOUT)?;
+        let copy = open_copy(node.db_copy_path())?;
+        let revision = schema_revision(&copy)?;
+        let sizes = if revision == snapshot_revision {
+            match &snapshot_sizes {
+                Some(sizes) => sizes.clone(),
+                None => {
+                    eprintln!("Reading the table sizes of the database");
+                    snapshot_sizes.insert(read_sizes(&snapshot)?).clone()
                 }
-            } else {
-                eprintln!("Reading the table sizes after {label} migrated the database");
-                sizes(&copy)?
-            };
-            (revision, sizes)
+            }
+        } else {
+            eprintln!("Reading the table sizes after {label} migrated the database");
+            read_sizes(&copy)?
         };
+        drop(copy);
 
         // Added before syncing, so the sizes are kept if syncing fails.
         results.builds.push(DbSize {
@@ -167,8 +167,15 @@ pub fn run(
         });
         if table_growth {
             eprintln!("Syncing {GROWTH_BLOCKS} blocks with {label}");
-            let growth = grow(binary, db, &log("table-growth"), latest_block, &sizes)
-                .with_context(|| format!("syncing with {label}"))?;
+            let growth = measure_growth(
+                &mut node,
+                binary,
+                db,
+                &log("table-growth"),
+                snapshot_latest_block,
+                &sizes,
+            )
+            .with_context(|| format!("syncing with {label}"))?;
             if let Some(result) = results.builds.last_mut() {
                 result.table_growth = Some(growth);
             }
@@ -177,24 +184,24 @@ pub fn run(
     Ok(())
 }
 
-/// Sync `GROWTH_BLOCKS` blocks past `from` on a fresh copy, then compare the
-/// sizes with `before`.
-fn grow(
+/// Sync `GROWTH_BLOCKS` blocks past `from` on the copy of the stopped `node`,
+/// then compare the sizes with `before`, those of the copy as it was.
+fn measure_growth(
+    node: &mut Node,
     binary: &Binary,
     db: &Database<'_>,
     log: &Path,
     from: u64,
     before: &Sizes,
 ) -> Result<Growth> {
-    let mut node = node::start_syncing(binary, db, log)?;
-    wait_for_block(&mut node, from + GROWTH_BLOCKS)
-        .with_context(|| format!("see {}", log.display()))?;
+    node::restart_syncing(node, binary, db, log)?;
+    wait_for_block(node, from + GROWTH_BLOCKS).with_context(|| format!("see {}", log.display()))?;
     node.stop(node::STOP_TIMEOUT)?;
-    let copy = open(node.db_path())?;
+    let copy = open_copy(node.db_copy_path())?;
     Ok(Growth {
         blocks: latest_block(&copy)? - from,
         transactions: transactions_after(&copy, from)?,
-        sizes: sizes(&copy)?.minus(before),
+        sizes: read_sizes(&copy)?.minus(before),
     })
 }
 
@@ -203,8 +210,10 @@ fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
     let started = Instant::now();
     loop {
         node.ensure_running()?;
-        // Fails while the node migrates it.
-        let current = open(node.db_path()).and_then(|db| latest_block(&db)).ok();
+        // May fail while the node starts.
+        let current = open_copy(node.db_copy_path())
+            .and_then(|db| latest_block(&db))
+            .ok();
         if current >= Some(block) {
             return Ok(());
         }
@@ -218,14 +227,14 @@ fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
 
 /// A node's copy, after or while the node writes to it. Read only, so the
 /// harness never writes to it, e.g. a WAL checkpoint after the node crashed.
-fn open(path: &Path) -> Result<Connection> {
+fn open_copy(path: &Path) -> Result<Connection> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {}", path.display()))
 }
 
 /// The database the nodes start on, so that nothing is written next to it.
 /// Not for a node's copy, as part of it may still be in the WAL.
-fn open_immutable(path: &Path) -> Result<Connection> {
+fn open_snapshot(path: &Path) -> Result<Connection> {
     // These would end the path in the URI.
     let path_text = path.to_str().context("the database path is not UTF-8")?;
     ensure!(
@@ -268,7 +277,7 @@ fn transactions_after(db: &Connection, block: u64) -> Result<u64> {
 }
 
 /// Every table and index, from SQLite's `dbstat`, which reads the whole file.
-fn sizes(db: &Connection) -> Result<Sizes> {
+fn read_sizes(db: &Connection) -> Result<Sizes> {
     let mut statement = db.prepare(
         "SELECT stat.name, coalesce(object.tbl_name, stat.name), object.type IS 'index',
                 stat.pgsize
@@ -315,11 +324,11 @@ mod tests {
         .unwrap();
         drop(db);
 
-        let db = open_immutable(&path).unwrap();
+        let db = open_snapshot(&path).unwrap();
         assert_eq!(schema_revision(&db).unwrap(), 77);
         assert_eq!(latest_block(&db).unwrap(), 1000);
         assert_eq!(transactions_after(&db, 990).unwrap(), 20);
-        let sizes = sizes(&db).unwrap();
+        let sizes = read_sizes(&db).unwrap();
         let object = |name: &str| sizes.objects.iter().find(|o| o.name == name).unwrap();
         assert!(object("block_headers").bytes > 500_000);
         assert!(!object("block_headers").index);

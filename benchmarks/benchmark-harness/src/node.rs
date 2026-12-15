@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use rustix::process::{kill_process, Pid, Signal};
 
 use crate::run::{sanitize_label, Binary};
@@ -91,7 +91,7 @@ impl SyncMode {
 pub struct Node {
     child: Child,
     addresses: Addresses,
-    db: PathBuf,
+    db_copy: PathBuf,
     // Dropped after the process is stopped in `Drop for Node`.
     data_dir: DataDir,
 }
@@ -105,40 +105,35 @@ impl Node {
         log: &Path,
         sync: SyncMode,
     ) -> Result<Self> {
-        // Otherwise a leftover node would answer for this one.
-        for address in [addresses.monitor, addresses.rpc] {
-            TcpListener::bind(address).with_context(|| format!("{address} is already in use"))?;
-        }
-
+        ensure_free(addresses)?;
         let data_dir = DataDir::create(data_dir)?;
         // Reflinks on XFS, so it's instant and only changed pages take space.
         let db_copy = data_dir.0.join(db.starknet_network.db_file());
         std::fs::copy(db.path, &db_copy).context("copying the database")?;
-
-        let log = File::create(log).with_context(|| format!("creating {}", log.display()))?;
-        let child = Command::new(binary)
-            .arg("--data-directory")
-            .arg(&data_dir.0)
-            .args(["--network", db.starknet_network.name()])
-            .args(["--sync.enable", sync.flag_value()])
-            .args(["--monitor-address", &addresses.monitor.to_string()])
-            .args(["--http-rpc", &addresses.rpc.to_string()])
-            // Otherwise traces of the few blocks the requests use stay cached,
-            // and tracing them measures only the cache.
-            .args(["--rpc.block-trace-cache-size", "1"])
-            // Not an argument, so an API key in the URL doesn't show in `ps`.
-            .env("PATHFINDER_ETHEREUM_API_URL", db.ethereum_url)
-            .stdout(log.try_clone()?)
-            .stderr(log)
-            .spawn()
-            .with_context(|| format!("running {}", binary.display()))?;
-
+        let child = run_pathfinder(binary, &data_dir.0, db, addresses, log, sync)?;
         Ok(Self {
             child,
             addresses,
-            db: db_copy,
+            db_copy,
             data_dir,
         })
+    }
+
+    /// Run `binary` again on this node's copy, once the node has stopped.
+    pub fn restart(
+        &mut self,
+        binary: &Path,
+        db: &Database<'_>,
+        log: &Path,
+        sync: SyncMode,
+    ) -> Result<()> {
+        ensure!(
+            self.child.try_wait()?.is_some(),
+            "the node is still running"
+        );
+        ensure_free(self.addresses)?;
+        self.child = run_pathfinder(binary, &self.data_dir.0, db, self.addresses, log, sync)?;
+        Ok(())
     }
 
     /// Wait until `/ready` answers. The monitor port only opens after the
@@ -189,8 +184,8 @@ impl Node {
     }
 
     /// This node's copy of the database.
-    pub fn db_path(&self) -> &Path {
-        &self.db
+    pub fn db_copy_path(&self) -> &Path {
+        &self.db_copy
     }
 
     /// Base URL of the HTTP RPC server.
@@ -234,16 +229,6 @@ impl Drop for DataDir {
 /// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
 /// until it is ready.
 pub fn start(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
-    start_with(binary, db, log, SyncMode::Off)
-}
-
-/// Like `start`, but the node syncs new blocks from the public feeder
-/// gateway of its network.
-pub fn start_syncing(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
-    start_with(binary, db, log, SyncMode::On)
-}
-
-fn start_with(binary: &Binary, db: &Database<'_>, log: &Path, sync: SyncMode) -> Result<Node> {
     drop_page_cache();
     let data_dir = db
         .path
@@ -252,11 +237,63 @@ fn start_with(binary: &Binary, db: &Database<'_>, log: &Path, sync: SyncMode) ->
         monitor: MONITOR_ADDRESS.parse()?,
         rpc: RPC_ADDRESS.parse()?,
     };
-    let mut node = Node::spawn(&binary.path, db, data_dir, addresses, log, sync)
+    let mut node = Node::spawn(&binary.path, db, data_dir, addresses, log, SyncMode::Off)
         .with_context(|| format!("starting {}", binary.label))?;
     node.wait_until_ready()
         .with_context(|| format!("{}, see {}", binary.label, log.display()))?;
     Ok(node)
+}
+
+/// Start `binary` again on the copy of the stopped `node`, as the node left
+/// it, syncing new blocks. A migrated copy isn't migrated again.
+pub fn restart_syncing(
+    node: &mut Node,
+    binary: &Binary,
+    db: &Database<'_>,
+    log: &Path,
+) -> Result<()> {
+    drop_page_cache();
+    node.restart(&binary.path, db, log, SyncMode::On)
+        .with_context(|| format!("restarting {}", binary.label))?;
+    node.wait_until_ready()
+        .with_context(|| format!("{}, see {}", binary.label, log.display()))
+}
+
+/// Fails if something listens on the addresses. Otherwise a leftover node
+/// would answer for this one.
+fn ensure_free(addresses: Addresses) -> Result<()> {
+    for address in [addresses.monitor, addresses.rpc] {
+        TcpListener::bind(address).with_context(|| format!("{address} is already in use"))?;
+    }
+    Ok(())
+}
+
+/// Start Pathfinder on the database in `data_dir`.
+fn run_pathfinder(
+    binary: &Path,
+    data_dir: &Path,
+    db: &Database<'_>,
+    addresses: Addresses,
+    log: &Path,
+    sync: SyncMode,
+) -> Result<Child> {
+    let log = File::create(log).with_context(|| format!("creating {}", log.display()))?;
+    Command::new(binary)
+        .arg("--data-directory")
+        .arg(data_dir)
+        .args(["--network", db.starknet_network.name()])
+        .args(["--sync.enable", sync.flag_value()])
+        .args(["--monitor-address", &addresses.monitor.to_string()])
+        .args(["--http-rpc", &addresses.rpc.to_string()])
+        // Otherwise traces of the few blocks the requests use stay cached,
+        // and tracing them measures only the cache.
+        .args(["--rpc.block-trace-cache-size", "1"])
+        // Not an argument, so an API key in the URL doesn't show in `ps`.
+        .env("PATHFINDER_ETHEREUM_API_URL", db.ethereum_url)
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .spawn()
+        .with_context(|| format!("running {}", binary.display()))
 }
 
 /// The copies share blocks on disk, so without this a node could read what

@@ -15,8 +15,9 @@ fn main() {
     if let Ok(mode) = std::env::var("FAKE_NODE") {
         return fake_node(&mode);
     }
-    let tests: [(&str, Test); 4] = [
+    let tests: [(&str, Test); 5] = [
         ("starts_and_stops", starts_and_stops),
+        ("restarts_on_the_same_copy", restarts_on_the_same_copy),
         ("fails_when_the_node_exits", fails_when_the_node_exits),
         (
             "kills_a_node_ignoring_sigterm",
@@ -36,6 +37,33 @@ fn starts_and_stops(dir: &Path) {
     let mut node = start(dir, "ok").unwrap();
     node.wait_until_ready().unwrap();
     node.stop(Duration::from_secs(5)).unwrap();
+    assert_cleaned_up(node);
+}
+
+fn restarts_on_the_same_copy(dir: &Path) {
+    let mut node = start(dir, "ok").unwrap();
+    node.wait_until_ready().unwrap();
+    let source = dir.join("source.sqlite");
+    let db = database(&source);
+    let log = dir.join("node.log");
+    let err = node
+        .restart(&current_exe(), &db, &log, SyncMode::On)
+        .unwrap_err();
+    assert!(err.to_string().contains("still running"), "{err}");
+
+    node.stop(Duration::from_secs(5)).unwrap();
+    std::fs::write(node.db_copy_path(), "migrated").unwrap();
+    node.restart(&current_exe(), &db, &log, SyncMode::On)
+        .unwrap();
+    node.wait_until_ready().unwrap();
+    node.stop(Duration::from_secs(5)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(node.db_copy_path()).unwrap(),
+        "migrated"
+    );
+    // The `--sync.enable` of each run.
+    let syncs = std::fs::read_to_string(node.data_dir().join("syncs")).unwrap();
+    assert_eq!(syncs, "false\ntrue\n");
     assert_cleaned_up(node);
 }
 
@@ -81,19 +109,28 @@ fn start(dir: &Path, mode: &str) -> anyhow::Result<Node> {
 fn start_with(dir: &Path, mode: &str, addresses: Addresses) -> anyhow::Result<Node> {
     // The child inherits it.
     std::env::set_var("FAKE_NODE", mode);
-    let db = Database {
-        path: &dir.join("source.sqlite"),
-        starknet_network: StarknetNetwork::Mainnet,
-        ethereum_url: "ws://unused",
-    };
+    let source = dir.join("source.sqlite");
     Node::spawn(
-        &std::env::current_exe().unwrap(),
-        &db,
+        &current_exe(),
+        &database(&source),
         data_dir(dir),
         addresses,
         &dir.join("node.log"),
         SyncMode::Off,
     )
+}
+
+fn database(source: &Path) -> Database<'_> {
+    Database {
+        path: source,
+        starknet_network: StarknetNetwork::Mainnet,
+        ethereum_url: "ws://unused",
+    }
+}
+
+/// This test binary, which runs as the fake node.
+fn current_exe() -> PathBuf {
+    std::env::current_exe().unwrap()
 }
 
 fn data_dir(dir: &Path) -> PathBuf {
@@ -134,6 +171,12 @@ fn fake_node(mode: &str) {
         let i = args.iter().position(|arg| arg == name).unwrap();
         args[i + 1].clone()
     };
+    let mut syncs = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(Path::new(&arg("--data-directory")).join("syncs"))
+        .unwrap();
+    writeln!(syncs, "{}", arg("--sync.enable")).unwrap();
     // Like a migration.
     std::thread::sleep(Duration::from_millis(200));
     let listener = TcpListener::bind(arg("--monitor-address")).unwrap();
