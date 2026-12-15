@@ -131,7 +131,7 @@ pub fn run(
     let snapshot = open_immutable(db.path)?;
     let (db_revision, latest_block) = (results.db_revision, results.latest_block);
     // Read only if a build leaves the data as is, as it takes a while.
-    let mut snapshot_sizes = None;
+    let mut snapshot_sizes: Option<Sizes> = None;
 
     for binary in binaries {
         let label = &binary.label;
@@ -144,11 +144,13 @@ pub fn run(
             let copy = open(node.db_path())?;
             let revision = schema_revision(&copy)?;
             let sizes = if revision == db_revision {
-                if snapshot_sizes.is_none() {
-                    eprintln!("Reading the table sizes of the database");
-                    snapshot_sizes = Some(sizes(&snapshot)?);
+                match &snapshot_sizes {
+                    Some(sizes) => sizes.clone(),
+                    None => {
+                        eprintln!("Reading the table sizes of the database");
+                        snapshot_sizes.insert(sizes(&snapshot)?).clone()
+                    }
                 }
-                snapshot_sizes.clone().unwrap()
             } else {
                 eprintln!("Reading the table sizes after {label} migrated the database");
                 sizes(&copy)?
@@ -224,8 +226,14 @@ fn open(path: &Path) -> Result<Connection> {
 /// The database the nodes start on, so that nothing is written next to it.
 /// Not for a node's copy, as part of it may still be in the WAL.
 fn open_immutable(path: &Path) -> Result<Connection> {
+    // These would end the path in the URI.
+    let path_text = path.to_str().context("the database path is not UTF-8")?;
+    ensure!(
+        !path_text.contains(['?', '#', '%']),
+        "the database path {path_text} has a '?', '#' or '%'"
+    );
     Connection::open_with_flags(
-        format!("file:{}?immutable=1", path.display()),
+        format!("file:{path_text}?immutable=1"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
     )
     .with_context(|| format!("opening {}", path.display()))
