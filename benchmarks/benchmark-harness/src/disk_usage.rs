@@ -1,21 +1,17 @@
 //! Disk usage. How big each table and index of the existing data is once a
 //! build has opened it, which shows what its migrations do, and how much each
-//! one grows per new block, which shows how it writes new data.
+//! one grows per new block, which shows how it writes new data. The scenarios
+//! run in `snapshot`.
 
-use std::path::Path;
-use std::time::{Duration, Instant};
-
-use anyhow::{ensure, Context, Result};
-use rusqlite::{Connection, OpenFlags};
+use anyhow::Result;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::node::{self, Database, Node};
-use crate::run::{sanitize_label, Binary};
+use crate::database::{latest_block, open_snapshot, schema_revision, transactions_after};
+use crate::node::Database;
 
 /// Blocks each build syncs for `table-growth`.
 pub const GROWTH_BLOCKS: u64 = 2000;
-/// Longest a node may take to sync them.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// The disk usage results of a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,167 +113,18 @@ impl Sizes {
     }
 }
 
-/// Measure the existing data of every build if `table_sizes`, and how the
-/// database grows per new block if `table_growth`, adding to `results` as it
-/// goes.
-pub fn run(
-    binaries: &[Binary],
-    db: &Database<'_>,
-    table_sizes: bool,
-    table_growth: bool,
-    run_dir: &Path,
-    results: &mut DiskUsageResults,
-) -> Result<()> {
-    let snapshot = open_snapshot(db.path)?;
-    let (snapshot_revision, snapshot_latest_block) =
-        (results.snapshot_revision, results.snapshot_latest_block);
-    // Read only if a build leaves the data as is, as it takes a while.
-    let mut snapshot_sizes: Option<Sizes> = None;
-
-    for binary in binaries {
-        let label = &binary.label;
-        let log = |name: &str| run_dir.join(format!("{}-{name}.log", sanitize_label(label)));
-
-        eprintln!("Opening the database with {label}");
-        // Kept for syncing, so a migration runs once.
-        let mut node = node::start(binary, db, &log("open"))?;
-        node.stop(node::STOP_TIMEOUT)?;
-        let copy = open_copy(node.db_copy_path())?;
-        let revision = schema_revision(&copy)?;
-        let sizes = if revision == snapshot_revision {
-            match &snapshot_sizes {
-                Some(sizes) => sizes.clone(),
-                None => {
-                    eprintln!("Reading the table sizes of the database");
-                    snapshot_sizes.insert(read_sizes(&snapshot)?).clone()
-                }
-            }
-        } else {
-            eprintln!("Reading the table sizes after {label} migrated the database");
-            read_sizes(&copy)?
-        };
-        drop(copy);
-
-        // Added before syncing, so the sizes are kept if syncing fails.
-        results.builds.push(DiskUsage {
-            label: label.clone(),
-            revision,
-            table_sizes: table_sizes.then(|| sizes.clone()),
-            table_growth: None,
-        });
-        if table_growth {
-            eprintln!("Syncing {GROWTH_BLOCKS} blocks with {label}");
-            let growth = measure_growth(
-                &mut node,
-                binary,
-                db,
-                &log("table-growth"),
-                snapshot_latest_block,
-                &sizes,
-            )
-            .with_context(|| format!("syncing with {label}"))?;
-            if let Some(result) = results.builds.last_mut() {
-                result.table_growth = Some(growth);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Sync `GROWTH_BLOCKS` blocks past `from` on the copy of the stopped `node`,
-/// then compare the sizes with `before`, those of the copy as it was.
-fn measure_growth(
-    node: &mut Node,
-    binary: &Binary,
-    db: &Database<'_>,
-    log: &Path,
-    from: u64,
-    before: &Sizes,
-) -> Result<Growth> {
-    node::restart_syncing(node, binary, db, log)?;
-    wait_for_block(node, from + GROWTH_BLOCKS).with_context(|| format!("see {}", log.display()))?;
-    node.stop(node::STOP_TIMEOUT)?;
-    let copy = open_copy(node.db_copy_path())?;
+/// How the copy `db` grew from `before`, after its node synced past `from`.
+pub fn growth(db: &Connection, from: u64, before: &Sizes) -> Result<Growth> {
+    let latest = latest_block(db)?;
     Ok(Growth {
-        blocks: latest_block(&copy)? - from,
-        transactions: transactions_after(&copy, from)?,
-        sizes: read_sizes(&copy)?.minus(before),
+        blocks: latest - from,
+        transactions: transactions_after(db, from)?,
+        sizes: read_sizes(db)?.minus(before),
     })
 }
 
-/// Poll the node's database until it has committed `block`.
-fn wait_for_block(node: &mut Node, block: u64) -> Result<()> {
-    let started = Instant::now();
-    loop {
-        node.ensure_running()?;
-        // May fail while the node starts.
-        let current = open_copy(node.db_copy_path())
-            .and_then(|db| latest_block(&db))
-            .ok();
-        if current >= Some(block) {
-            return Ok(());
-        }
-        ensure!(
-            started.elapsed() < SYNC_TIMEOUT,
-            "block {block} not reached within {SYNC_TIMEOUT:?}, last at {current:?}"
-        );
-        std::thread::sleep(Duration::from_secs(1));
-    }
-}
-
-/// A node's copy, after or while the node writes to it. Read only, so the
-/// harness never writes to it, e.g. a WAL checkpoint after the node crashed.
-fn open_copy(path: &Path) -> Result<Connection> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("opening {}", path.display()))
-}
-
-/// The database the nodes start on, so that nothing is written next to it.
-/// Not for a node's copy, as part of it may still be in the WAL.
-fn open_snapshot(path: &Path) -> Result<Connection> {
-    // These would end the path in the URI.
-    let path_text = path.to_str().context("the database path is not UTF-8")?;
-    ensure!(
-        !path_text.contains(['?', '#', '%']),
-        "the database path {path_text} has a '?', '#' or '%'"
-    );
-    Connection::open_with_flags(
-        format!("file:{path_text}?immutable=1"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .with_context(|| format!("opening {}", path.display()))
-}
-
-/// The revision Pathfinder keeps in the database. Every migration raises it
-/// in the same transaction as its changes.
-fn schema_revision(db: &Connection) -> Result<i64> {
-    Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
-}
-
-fn latest_block(db: &Connection) -> Result<u64> {
-    let block: i64 = db
-        .query_row(
-            "SELECT number FROM block_headers ORDER BY number DESC LIMIT 1",
-            [],
-            |row| row.get(0),
-        )
-        .context("reading the latest block")?;
-    Ok(u64::try_from(block)?)
-}
-
-fn transactions_after(db: &Connection, block: u64) -> Result<u64> {
-    let count: i64 = db
-        .query_row(
-            "SELECT coalesce(sum(transaction_count), 0) FROM block_headers WHERE number > ?",
-            [i64::try_from(block)?],
-            |row| row.get(0),
-        )
-        .context("counting the new transactions")?;
-    Ok(u64::try_from(count)?)
-}
-
 /// Every table and index, from SQLite's `dbstat`, which reads the whole file.
-fn read_sizes(db: &Connection) -> Result<Sizes> {
+pub fn read_sizes(db: &Connection) -> Result<Sizes> {
     let mut statement = db.prepare(
         "SELECT stat.name, coalesce(object.tbl_name, stat.name), object.type IS 'index',
                 stat.pgsize

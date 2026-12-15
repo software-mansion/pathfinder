@@ -11,7 +11,7 @@ use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
-use crate::{compile, disk_usage, report, rpc};
+use crate::{compile, report, rpc, snapshot};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -118,7 +118,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
         let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
         if table_sizes || table_growth {
             let mut results = DiskUsageResults::new(db)?;
-            if let Err(error) = disk_usage::run(
+            if let Err(error) = snapshot::run(
                 &binaries,
                 db,
                 table_sizes,
