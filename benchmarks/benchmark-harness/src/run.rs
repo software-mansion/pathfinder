@@ -7,7 +7,6 @@ use time::macros::format_description;
 use time::OffsetDateTime;
 
 use crate::compile::CompileResults;
-use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
@@ -56,7 +55,7 @@ pub struct RunArgs {
         long,
         value_enum,
         value_delimiter = ',',
-        default_value = "rpc,table-sizes,table-growth,compile"
+        default_value = "sync,rpc,table-sizes,table-growth,compile"
     )]
     pub scenarios: Vec<Scenario>,
 
@@ -66,12 +65,15 @@ pub struct RunArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Scenario {
+    /// How fast each build syncs new blocks from the public feeder gateway.
+    Sync,
     /// Latency and throughput of RPC methods.
     Rpc,
     /// Size of each table and index once a build has opened the database,
     /// migrations included.
     TableSizes,
-    /// How much each table and index grows per new block.
+    /// How much each table and index grows per new block. Measured while
+    /// syncing, so it needs `sync`.
     TableGrowth,
     /// Sierra to CASM compilation of well-known mainnet classes. Needs no
     /// database.
@@ -88,6 +90,8 @@ pub struct Binary {
 }
 
 pub fn run(args: &RunArgs) -> Result<PathBuf> {
+    let has_scenario = |scenario| args.scenarios.contains(&scenario);
+    let snapshot_scenarios = snapshot::Scenarios::new(&args.scenarios)?;
     let binaries = resolve_binaries(&args.binaries)?;
     let context = resolve_context(&args.context)?;
     // Checked before anything is created.
@@ -96,7 +100,7 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
         .as_deref()
         .map(|db| resolve_db(db, args))
         .transpose()?;
-    let rpc = (db.is_some() && args.scenarios.contains(&Scenario::Rpc))
+    let rpc = (db.is_some() && has_scenario(Scenario::Rpc))
         .then(|| args.rpc.resolve(args.starknet_network))
         .transpose()?;
     let output_dir = args.output_dir.clone().unwrap_or_else(default_output_dir);
@@ -114,33 +118,25 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
             }
             metadata.rpc = Some(RpcResults { settings, results });
         }
-        let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
-        let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
-        if table_sizes || table_growth {
-            let mut results = DiskUsageResults::new(db)?;
-            if let Err(error) = snapshot::run(
-                &binaries,
-                db,
-                table_sizes,
-                table_growth,
-                &run_dir,
-                &mut results,
-            ) {
-                errors.push(error.context("disk usage"));
+        if snapshot_scenarios.any() {
+            let mut results = snapshot::Results::new(db, snapshot_scenarios)?;
+            if let Err(error) =
+                snapshot::run(&binaries, db, snapshot_scenarios, &run_dir, &mut results)
+            {
+                errors.push(error.context("disk usage and sync"));
             }
-            metadata.disk_usage = Some(results);
+            metadata.disk_usage = results.disk_usage;
+            metadata.sync = results.sync;
         }
     }
 
-    if args.scenarios.contains(&Scenario::Compile) {
+    if has_scenario(Scenario::Compile) {
         let mut classes = Vec::new();
         if let Err(error) = compile::run(&binaries, &mut classes) {
             errors.push(error.context("compilation"));
         }
         metadata.compile = Some(CompileResults { classes });
     }
-
-    // TODO: Run the sync scenario.
 
     metadata.finish();
     metadata.write(&run_dir)?;

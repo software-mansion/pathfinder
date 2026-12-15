@@ -7,3 +7,4 @@ mod report;
 mod rpc;
 pub mod run;
 mod snapshot;
+mod sync;

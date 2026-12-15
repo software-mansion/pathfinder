@@ -7,11 +7,8 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::database::{latest_block, open_snapshot, schema_revision, transactions_after};
+use crate::database::{latest_block, open_snapshot, schema_revision, transactions_in};
 use crate::node::Database;
-
-/// Blocks each build syncs for `table-growth`.
-pub const GROWTH_BLOCKS: u64 = 2000;
 
 /// The disk usage results of a run.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,7 +115,7 @@ pub fn growth(db: &Connection, from: u64, before: &Sizes) -> Result<Growth> {
     let latest = latest_block(db)?;
     Ok(Growth {
         blocks: latest - from,
-        transactions: transactions_after(db, from)?,
+        transactions: transactions_in(db, from + 1..=latest)?,
         sizes: read_sizes(db)?.minus(before),
     })
 }
@@ -174,7 +171,7 @@ mod tests {
         let db = open_snapshot(&path).unwrap();
         assert_eq!(schema_revision(&db).unwrap(), 77);
         assert_eq!(latest_block(&db).unwrap(), 1000);
-        assert_eq!(transactions_after(&db, 990).unwrap(), 20);
+        assert_eq!(transactions_in(&db, 991..=1000).unwrap(), 20);
         let sizes = read_sizes(&db).unwrap();
         let object = |name: &str| sizes.objects.iter().find(|o| o.name == name).unwrap();
         assert!(object("block_headers").bytes > 500_000);

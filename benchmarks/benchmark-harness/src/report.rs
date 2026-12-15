@@ -15,6 +15,7 @@ use crate::rpc::{Method, MethodResult, RpcResults};
 
 mod compile;
 mod disk_usage;
+mod sync;
 
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
@@ -223,15 +224,17 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
 
+    let labels: Vec<&str> = m.builds.iter().map(|build| build.label.as_str()).collect();
+    if let Some(sync) = &m.sync {
+        section(out, "Sync", &sync::section(sync, &labels))?;
+    }
     if let Some(rpc) = &m.rpc {
-        let labels = m.builds.iter().map(|build| build.label.as_str());
-        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
+        section(out, "RPC", &rpc_section(rpc, labels.clone()))?;
     }
     if let Some(disk_usage) = &m.disk_usage {
         section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
     if let Some(compile) = &m.compile {
-        let labels: Vec<&str> = m.builds.iter().map(|build| build.label.as_str()).collect();
         section(out, "Compilation", &compile::section(compile, &labels))?;
     }
     Ok(())
@@ -391,6 +394,7 @@ mod tests {
             compile: None,
             rpc: None,
             disk_usage: None,
+            sync: None,
         }
     }
 

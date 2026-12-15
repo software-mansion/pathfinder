@@ -1,5 +1,6 @@
 //! Reading Pathfinder's database, either the snapshot or a node's copy of it.
 
+use std::ops::RangeInclusive;
 use std::path::Path;
 
 use anyhow::{ensure, Context, Result};
@@ -45,13 +46,18 @@ pub fn latest_block(db: &Connection) -> Result<u64> {
     Ok(u64::try_from(block)?)
 }
 
-pub fn transactions_after(db: &Connection, block: u64) -> Result<u64> {
+/// Transactions in `blocks`, both ends included.
+pub fn transactions_in(db: &Connection, blocks: RangeInclusive<u64>) -> Result<u64> {
     let count: i64 = db
         .query_row(
-            "SELECT coalesce(sum(transaction_count), 0) FROM block_headers WHERE number > ?",
-            [i64::try_from(block)?],
+            "SELECT coalesce(sum(transaction_count), 0) FROM block_headers
+             WHERE number BETWEEN ? AND ?",
+            [
+                i64::try_from(*blocks.start())?,
+                i64::try_from(*blocks.end())?,
+            ],
             |row| row.get(0),
         )
-        .context("counting the new transactions")?;
+        .context("counting the transactions")?;
     Ok(u64::try_from(count)?)
 }
