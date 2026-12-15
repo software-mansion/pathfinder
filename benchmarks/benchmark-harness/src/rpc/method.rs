@@ -18,8 +18,8 @@ pub enum Method {
     GetNonce,
     GetClassAt,
     GetClassHashAt,
-    /// Whole class definitions, often hundreds of KB.
-    GetClass,
+    // TODO: Measure `starknet_getClass`. The sampled blocks rarely declare or
+    // deploy a class, so too few class hashes are found to request.
     /// One contract's events with a key, over 100 blocks.
     #[strum(serialize = "getEvents (address + key)")]
     GetEventsAddressAndKey,
