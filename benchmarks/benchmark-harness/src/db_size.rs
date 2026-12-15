@@ -70,6 +70,18 @@ pub struct ObjectSize {
     pub bytes: i64,
 }
 
+impl DbSizeResults {
+    /// The revision and latest block of `db`, with no builds yet.
+    pub fn new(db: &Database<'_>) -> Result<Self> {
+        let snapshot = open_immutable(db.path)?;
+        Ok(Self {
+            db_revision: schema_revision(&snapshot)?,
+            latest_block: latest_block(&snapshot)?,
+            builds: Vec::new(),
+        })
+    }
+}
+
 impl Sizes {
     /// The size of the table or index `name`, if there is one.
     pub fn get(&self, name: &str) -> Option<i64> {
@@ -103,21 +115,21 @@ impl Sizes {
 }
 
 /// Measure the existing data of every build if `table_sizes`, and how the
-/// database grows per new block if `table_growth`.
+/// database grows per new block if `table_growth`, adding to `results` as it
+/// goes.
 pub fn run(
     binaries: &[Binary],
     db: &Database<'_>,
     table_sizes: bool,
     table_growth: bool,
     run_dir: &Path,
-) -> Result<DbSizeResults> {
+    results: &mut DbSizeResults,
+) -> Result<()> {
     let snapshot = open_immutable(db.path)?;
-    let db_revision = schema_revision(&snapshot)?;
-    let latest_block = latest_block(&snapshot)?;
+    let (db_revision, latest_block) = (results.db_revision, results.latest_block);
     // Read only if a build leaves the data as is, as it takes a while.
     let mut snapshot_sizes = None;
 
-    let mut results = Vec::new();
     for binary in binaries {
         let label = &binary.label;
         let log = |name: &str| run_dir.join(format!("{}-{name}.log", sanitize_label(label)));
@@ -141,26 +153,23 @@ pub fn run(
             (revision, sizes)
         };
 
-        let growth = table_growth
-            .then(|| {
-                eprintln!("Syncing {GROWTH_BLOCKS} blocks with {label}");
-                grow(binary, db, &log("table-growth"), latest_block, &sizes)
-                    .with_context(|| format!("syncing with {label}"))
-            })
-            .transpose()?;
-
-        results.push(DbSize {
+        // Added before syncing, so the sizes are kept if syncing fails.
+        results.builds.push(DbSize {
             label: label.clone(),
             revision,
-            table_sizes: table_sizes.then_some(sizes),
-            table_growth: growth,
+            table_sizes: table_sizes.then(|| sizes.clone()),
+            table_growth: None,
         });
+        if table_growth {
+            eprintln!("Syncing {GROWTH_BLOCKS} blocks with {label}");
+            let growth = grow(binary, db, &log("table-growth"), latest_block, &sizes)
+                .with_context(|| format!("syncing with {label}"))?;
+            if let Some(result) = results.builds.last_mut() {
+                result.table_growth = Some(growth);
+            }
+        }
     }
-    Ok(DbSizeResults {
-        db_revision,
-        latest_block,
-        builds: results,
-    })
+    Ok(())
 }
 
 /// Sync `GROWTH_BLOCKS` blocks past `from` on a fresh copy, then compare the

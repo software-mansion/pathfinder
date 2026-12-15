@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::Args;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
+use crate::db_size::DbSizeResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
@@ -98,23 +99,31 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let mut metadata = RunMetadata::collect(&binaries, context)?;
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, metadata.started_at))?;
 
-    // On an error, the results so far are still written.
-    let mut outcome = Ok(());
+    // A failed scenario doesn't stop the others, and the results so far are
+    // still written.
+    let mut errors = Vec::new();
     if let Some(db) = &db {
         let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
         let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
         if table_sizes || table_growth {
-            metadata.db_size = Some(db_size::run(
+            let mut results = DbSizeResults::new(db)?;
+            if let Err(error) = db_size::run(
                 &binaries,
                 db,
                 table_sizes,
                 table_growth,
                 &run_dir,
-            )?);
+                &mut results,
+            ) {
+                errors.push(error.context("database size"));
+            }
+            metadata.db_size = Some(results);
         }
         if let Some(settings) = rpc {
             let mut results = Vec::new();
-            outcome = rpc::run(&binaries, db, &settings, &run_dir, &mut results);
+            if let Err(error) = rpc::run(&binaries, db, &settings, &run_dir, &mut results) {
+                errors.push(error.context("RPC load"));
+            }
             metadata.rpc = Some(RpcResults { settings, results });
         }
     }
@@ -124,7 +133,14 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     metadata.finish();
     metadata.write(&run_dir)?;
     report::write(&metadata, &run_dir)?;
-    outcome.with_context(|| format!("partial results in {}", run_dir.display()))?;
+    if !errors.is_empty() {
+        let errors: Vec<String> = errors.iter().map(|error| format!("{error:#}")).collect();
+        bail!(
+            "{}\npartial results in {}",
+            errors.join("\n"),
+            run_dir.display()
+        );
+    }
 
     Ok(run_dir)
 }

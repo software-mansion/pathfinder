@@ -9,12 +9,14 @@ use super::{build_labels, table};
 use crate::db_size::{DbSize, DbSizeResults, ObjectSize, Sizes, GROWTH_BLOCKS};
 
 pub(super) fn section(results: &DbSizeResults) -> String {
-    let baseline = &results.builds[0];
+    let Some(baseline) = results.builds.first() else {
+        return "No results.".into();
+    };
     let mut out = summary(results);
     if baseline.table_sizes.is_some() {
         let _ = write!(out, "\n\n### Table sizes\n\n{}", table_sizes(results));
     }
-    if baseline.table_growth.is_some() {
+    if has_growth(results) {
         let _ = write!(
             out,
             "\n\n### Table growth per 1000 blocks\n\n{}",
@@ -32,7 +34,7 @@ fn summary(results: &DbSizeResults) -> String {
     if baseline.table_sizes.is_some() {
         header.push("Table sizes");
     }
-    if baseline.table_growth.is_some() {
+    if has_growth(results) {
         header.push("Growth per 1000 blocks");
     }
     let rows = builds
@@ -58,7 +60,7 @@ fn summary(results: &DbSizeResults) -> String {
                 }
                 row.push(cell);
             }
-            if baseline.table_growth.is_some() {
+            if has_growth(results) {
                 let base = (i > 0).then(|| growth_per_1000_blocks(baseline)).flatten();
                 row.push(
                     growth_per_1000_blocks(build)
@@ -112,7 +114,7 @@ fn table_sizes(results: &DbSizeResults) -> String {
         let _ = write!(out, "{} left it as is. ", labels.join(", "));
     }
 
-    let header = header(builds);
+    let header = header(labels(builds));
     let totals = [
         row(
             "(free pages)",
@@ -147,7 +149,12 @@ fn table_sizes(results: &DbSizeResults) -> String {
 
 /// The tables and indexes that grew, per 1000 blocks.
 fn table_growth(results: &DbSizeResults) -> String {
-    let builds = &results.builds;
+    // Not those whose sync failed.
+    let builds: Vec<&DbSize> = results
+        .builds
+        .iter()
+        .filter(|build| build.table_growth.is_some())
+        .collect();
     let per_1000: Vec<Sizes> = builds
         .iter()
         .filter_map(|build| {
@@ -186,8 +193,19 @@ fn table_growth(results: &DbSizeResults) -> String {
          state older than it keeps.\n\n{}",
         results.latest_block,
         synced.join(", "),
-        table(header(builds), rows),
+        table(
+            header(builds.iter().map(|build| build.label.as_str()).collect()),
+            rows
+        ),
     )
+}
+
+/// Whether any build synced, so the report has growth.
+fn has_growth(results: &DbSizeResults) -> bool {
+    results
+        .builds
+        .iter()
+        .any(|build| build.table_growth.is_some())
 }
 
 /// Every table and index in report order: tables from the largest, each
@@ -243,9 +261,9 @@ fn row(title: impl Into<String>, values: impl IntoIterator<Item = Option<i64>>) 
 }
 
 /// `Table/index`, then the build labels.
-fn header(builds: &[DbSize]) -> Vec<String> {
+fn header(labels: Vec<&str>) -> Vec<String> {
     std::iter::once("Table/index".to_string())
-        .chain(build_labels(&labels(builds)))
+        .chain(build_labels(&labels))
         .collect()
 }
 
@@ -410,6 +428,30 @@ mod tests {
             report.contains("No build migrated the database, which stays at schema revision 77.")
         );
         assert!(report.contains("| starknet_transactions | 41.00 GiB |"));
+    }
+
+    #[test]
+    fn leaves_out_a_failed_sync() {
+        let mut failed = build(
+            "main",
+            77,
+            sizes(41 * GIB, GIB, 5 * GIB, 0),
+            sizes(0, 0, 0, 0),
+        );
+        failed.table_growth = None;
+        let report = render(&results(vec![
+            build(
+                "v0.24.3",
+                77,
+                sizes(41 * GIB, GIB, 5 * GIB, 0),
+                sizes(24 * MIB, 2 * MIB, MIB, 0),
+            ),
+            failed,
+        ]));
+        assert!(report.contains("| v0.24.3 (baseline) | not migrated (revision 77) | 13.50 MiB |"));
+        assert!(report.contains("| main | not migrated (revision 77) | - |"));
+        assert!(report.contains("| Table/index | v0.24.3 |\n"));
+        assert_eq!(render(&results(Vec::new())), "No results.");
     }
 
     #[test]
