@@ -42,6 +42,21 @@ It has two scenarios:
 
 A table can shrink, since the node also prunes old trie state, so some values can be negative.
 
+### Compilation
+
+`compile` reports how long `pathfinder compile` takes to compile a Sierra class to CASM.
+It uses seven mainnet classes, downloaded from the mainnet feeder gateway:
+- OpenZeppelin account,
+- AVNU exchange,
+- STRK token (StarkGate),
+- Ekubo core,
+- Braavos account,
+- Argent account,
+- Starknet staking.
+
+Each class is compiled 2 times unmeasured, then 10 times measured.
+The report shows the median and the standard deviation.
+
 ## Output
 
 Each run creates a new directory in `--output-dir`, named after its start time and the binary labels, e.g.

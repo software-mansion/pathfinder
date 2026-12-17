@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::compile::CompileResults;
 use crate::disk_usage::DiskUsageResults;
 use crate::rpc::RpcResults;
 use crate::run::Binary;
@@ -39,6 +40,7 @@ pub struct RunMetadata {
     pub context: BTreeMap<String, String>,
     pub builds: Vec<Build>,
     pub machine: Machine,
+    pub compile: Option<CompileResults>,
     pub rpc: Option<RpcResults>,
     pub disk_usage: Option<DiskUsageResults>,
 }
@@ -93,6 +95,7 @@ impl RunMetadata {
             context,
             builds,
             machine: Machine::collect()?,
+            compile: None,
             rpc: None,
             disk_usage: None,
         })

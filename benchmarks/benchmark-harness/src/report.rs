@@ -13,6 +13,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
+mod compile;
 mod disk_usage;
 
 const KEY_METRICS: [KeyMetric; 3] = [
@@ -229,6 +230,10 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
     if let Some(disk_usage) = &m.disk_usage {
         section(out, "Disk usage", &disk_usage::section(disk_usage))?;
     }
+    if let Some(compile) = &m.compile {
+        let labels: Vec<&str> = m.builds.iter().map(|build| build.label.as_str()).collect();
+        section(out, "Compilation", &compile::section(compile, &labels))?;
+    }
     Ok(())
 }
 
@@ -306,7 +311,7 @@ fn build_labels(labels: &[&str]) -> Vec<String> {
 }
 
 /// `value`, and how it changed from `baseline` if there is one.
-fn with_change(value: f64, baseline: Option<f64>, format: fn(f64) -> String) -> String {
+fn with_change(value: f64, baseline: Option<f64>, format: impl Fn(f64) -> String) -> String {
     match baseline {
         Some(baseline) if baseline > 0.0 => {
             let change = ((value / baseline - 1.0) * 100.0).round() as i64;
@@ -383,6 +388,7 @@ mod tests {
                 memory_total_mib: 61440,
                 gcp,
             },
+            compile: None,
             rpc: None,
             disk_usage: None,
         }
