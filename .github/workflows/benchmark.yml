@@ -13,13 +13,30 @@ on:
         required: true
         default: n2-standard-4
         type: string
+      starknet_network:
+        description: Starknet network of the snapshot
+        required: true
+        default: mainnet
+        type: choice
+        options:
+          - mainnet
+          - sepolia-testnet
+          - sepolia-integration
+  # Measures v0.24.3 twice to see the noise. Both use one cached binary.
+  #
+  # TODO: lets us test before the workflow is on main. Remove before merging,
+  # with the `|| ...` fallbacks for the empty inputs of pull requests.
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - benchmarks/**
 
 permissions:
   contents: read
 
 # A new run of the same refs cancels the old one. Deleting the VM still runs.
 concurrency:
-  group: benchmark-${{ inputs.refs }}
+  group: benchmark-${{ inputs.refs || github.head_ref }}
   cancel-in-progress: true
 
 env:
@@ -35,7 +52,8 @@ jobs:
     steps:
       - id: matrix
         env:
-          REFS: ${{ inputs.refs }}
+          # Pull requests have no inputs, see the trigger.
+          REFS: ${{ inputs.refs || 'v0.24.3 v0.24.3' }}
         run: |
           echo "matrix=$(jq -cn --arg refs "$REFS" \
             '$refs | split(" ") | map(select(. != "")) | to_entries | map({index: .key, ref: .value})')" \
@@ -106,7 +124,7 @@ jobs:
     # TODO: Once merged, let only `main` deploy to this environment. Until
     # then the benchmark branches run it too.
     environment: benchmark
-    timeout-minutes: 60
+    timeout-minutes: 300
     permissions:
       contents: read
       id-token: write
@@ -126,9 +144,10 @@ jobs:
       # Created first, so it boots while the harness builds.
       # --threads-per-core=1 turns off SMT, a big source of noise.
       # --max-run-duration deletes the VM even if this job can't.
+      # The database goes on 4 local SSDs (1.5 TB).
       - name: Create VM
         env:
-          MACHINE_TYPE: ${{ inputs.machine_type }}
+          MACHINE_TYPE: ${{ inputs.machine_type || 'n2-standard-4' }}
           SERVICE_ACCOUNT: ${{ vars.BENCHMARK_GCP_SERVICE_ACCOUNT }}
         run: |
           gcloud compute instances create "$VM_NAME" \
@@ -139,7 +158,9 @@ jobs:
             --subnet=pathfinder-bench-subnet \
             --metadata=enable-oslogin=TRUE \
             --no-service-account --no-scopes \
-            --max-run-duration=3h \
+            --local-ssd=interface=NVME --local-ssd=interface=NVME \
+            --local-ssd=interface=NVME --local-ssd=interface=NVME \
+            --max-run-duration=6h \
             --instance-termination-action=DELETE
           # SSH access to this VM only, gone with the VM.
           gcloud compute instances add-iam-policy-binding "$VM_NAME" --format=none \
@@ -159,12 +180,35 @@ jobs:
           merge-multiple: true
 
       - name: Prepare bundle
+        env:
+          STARKNET_NETWORK: ${{ inputs.starknet_network || 'mainnet' }}
+          # Optional, except on integration. Without them the nodes use public
+          # endpoints. Logs mask them, since they may hold an API key.
+          ETHEREUM_MAINNET_URL: ${{ secrets.BENCHMARK_ETHEREUM_MAINNET_URL }}
+          ETHEREUM_SEPOLIA_URL: ${{ secrets.BENCHMARK_ETHEREUM_SEPOLIA_URL }}
         run: |
           mkdir -p bundle/bin
-          cp benchmarks/benchmark-harness/target/release/bench bundle/
+          cp benchmarks/benchmark-harness/target/release/bench benchmarks/gcp/prepare-db.sh bundle/
 
-          args=(./bench run --output-dir runs)
+          # Snapshots name the networks the other way around.
+          case $STARKNET_NETWORK in
+            mainnet) snapshot_network=mainnet ethereum_url=$ETHEREUM_MAINNET_URL ;;
+            sepolia-testnet) snapshot_network=testnet-sepolia ethereum_url=$ETHEREUM_SEPOLIA_URL ;;
+            sepolia-integration) snapshot_network=integration-sepolia ethereum_url=$ETHEREUM_SEPOLIA_URL ;;
+          esac
+          # The latest one redirects to .../snapshots/<date>/<network>/...
+          snapshot_date=$(curl -fsSI "https://rpc.pathfinder.swmansion.com/snapshots/latest/$snapshot_network" |
+            grep -i '^location:' | cut -d/ -f6)
+          [[ $snapshot_date =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "Bad snapshot date: $snapshot_date"; exit 1; }
+          echo "SNAPSHOT_URL=https://storage.googleapis.com/pathfinder-snapshots/snapshots/$snapshot_date/$snapshot_network/snapshot.sqlite.zst" >> "$GITHUB_ENV"
+          echo "DB_PATH=/data/$snapshot_network.sqlite" >> "$GITHUB_ENV"
+
+          args=(./bench run --output-dir runs --db "/data/$snapshot_network.sqlite" --starknet-network "$STARKNET_NETWORK")
+          if [[ -n $ethereum_url ]]; then
+            args+=(--ethereum-url "$ethereum_url")
+          fi
           args+=(--context "run_url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")
+          args+=(--context "starknet_network=$STARKNET_NETWORK" --context "snapshot_date=$snapshot_date")
           # In the order the refs were given.
           labels=" "
           for dir in $(ls -d artifacts/* | sort -t/ -k2 -n); do
@@ -193,11 +237,11 @@ jobs:
       - name: Wait for VM
         run: |
           for _ in $(seq 30); do
-            gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true 2>/dev/null && exit 0
+            gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=6h --command=true 2>/dev/null && exit 0
             sleep 10
           done
           # Once more, to show the error.
-          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=3h --command=true
+          gcloud compute ssh "$VM_NAME" --tunnel-through-iap --ssh-key-expire-after=6h --command=true
 
       # Ubuntu updates itself in the background soon after boot, which would
       # add noise to the measurements. An update that already started is let
@@ -209,11 +253,14 @@ jobs:
             sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer snapd.service snapd.socket
             while systemctl list-units --state=activating --no-legend "apt-daily*" | grep -q .; do sleep 5; done'
 
-      - name: Run benchmark
+      - name: Prepare database
         run: |
           gcloud compute scp --tunnel-through-iap bundle.tar.gz "$VM_NAME:~/"
           gcloud compute ssh "$VM_NAME" --tunnel-through-iap \
-            --command='mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/run.sh'
+            --command="mkdir bench && tar -xzf bundle.tar.gz -C bench && bash bench/prepare-db.sh $SNAPSHOT_URL $DB_PATH"
+
+      - name: Run benchmark
+        run: gcloud compute ssh "$VM_NAME" --tunnel-through-iap --command='bash bench/run.sh'
 
       # Also after a failure, since the logs show what went wrong.
       - name: Fetch results
