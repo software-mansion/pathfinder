@@ -1075,6 +1075,124 @@ mod tests {
         }
     }
 
+    /// Regression test: while the sync transaction that inserts the *last*
+    /// block of an aggregate Bloom filter range is still uncommitted, the
+    /// shared in-memory running event filter has already been rotated to the
+    /// next range, but concurrent readers (whose SQLite snapshot predates the
+    /// commit) cannot see the `event_filters` row for the completed range
+    /// yet. Such a reader must still find the events of the last blocks of the
+    /// range that it _can_ see.
+    #[test]
+    fn events_visible_while_range_end_block_is_uncommitted() {
+        let range_len = usize::try_from(AGGREGATE_BLOOM_BLOCK_RANGE_LEN).unwrap();
+        let n_blocks = range_len + 2;
+        let transactions_per_block = 1;
+        let headers = create_blocks(n_blocks);
+        let transactions_and_receipts =
+            create_transactions_and_receipts(n_blocks, transactions_per_block);
+        let emitted_events =
+            extract_events(&headers, &transactions_and_receipts, transactions_per_block);
+
+        let insert_block_data = |tx: &Transaction<'_>, idx: usize| {
+            let header = &headers[idx];
+            let range = idx * transactions_per_block..(idx + 1) * transactions_per_block;
+            tx.insert_block_header(header).unwrap();
+            tx.insert_transaction_data(
+                header.number,
+                &transactions_and_receipts[range.clone()]
+                    .iter()
+                    .cloned()
+                    .map(|(tx, receipt, ..)| (tx, receipt))
+                    .collect::<Vec<_>>(),
+                Some(
+                    &transactions_and_receipts[range]
+                        .iter()
+                        .cloned()
+                        .map(|(_, _, events)| events)
+                        .collect::<Vec<_>>(),
+                ),
+            )
+            .unwrap();
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = StorageBuilder::file(dir.path().join("test.sqlite"))
+            .migrate()
+            .unwrap()
+            .create_pool(NonZeroU32::new(4).unwrap())
+            .unwrap();
+
+        let last_in_range = range_len - 1; // e.g. 8191 on mainnet, 23 in tests
+        let probe = last_in_range - 1; // e.g. 8190 on mainnet
+
+        // Sync: commit every block up to (excluding) the last block of the
+        // range.
+        let mut writer = db.connection().unwrap();
+        let tx = writer.transaction().unwrap();
+        for i in 0..last_in_range {
+            insert_block_data(&tx, i);
+        }
+        tx.commit().unwrap();
+
+        let constraints = EventConstraints {
+            from_block: Some(headers[probe].number),
+            to_block: Some(headers[probe].number),
+            page_size: 1024,
+            ..Default::default()
+        };
+        let expected: Vec<_> = emitted_events
+            .iter()
+            .filter(|e| e.block_number == headers[probe].number)
+            .cloned()
+            .collect();
+        assert!(!expected.is_empty());
+
+        let mut reader = db.connection().unwrap();
+
+        // Sanity check: before the range-end block is inserted, it works.
+        {
+            let rtx = reader.transaction().unwrap();
+            let page = rtx
+                .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
+                .unwrap();
+            assert_eq!(page.events, expected);
+        }
+
+        // Sync: the last block of the range is inserted but NOT yet committed.
+        let wtx = writer.transaction().unwrap();
+        insert_block_data(&wtx, last_in_range);
+
+        // RPC: a concurrent reader queries a block it can see.
+        {
+            let rtx = reader.transaction().unwrap();
+            assert_eq!(
+                rtx.block_number(pathfinder_common::BlockId::Latest)
+                    .unwrap(),
+                Some(headers[probe].number)
+            );
+            let page = rtx
+                .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
+                .unwrap();
+            assert_eq!(
+                page.events, expected,
+                "getEvents for block {probe} returned no events while block {last_in_range} (end \
+                 of aggregate filter range) was being committed"
+            );
+            let (in_range, _) = rtx
+                .events_in_range(headers[probe].number, headers[probe].number, vec![], vec![])
+                .unwrap();
+            assert_eq!(in_range, expected);
+        }
+
+        // After the commit everything is visible again.
+        wtx.commit().unwrap();
+        let rtx = reader.transaction().unwrap();
+        let page = rtx
+            .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
+            .unwrap();
+        assert_eq!(page.events, expected);
+    }
+
     #[rstest]
     #[case::block_before_full_range(AGGREGATE_BLOOM_BLOCK_RANGE_LEN - 1, 0)]
     #[case::full_block_range(AGGREGATE_BLOOM_BLOCK_RANGE_LEN, 1)]
