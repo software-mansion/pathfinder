@@ -1,15 +1,16 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use clap::Args;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
+use crate::disk_usage::DiskUsageResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
 use crate::rpc::{RpcArgs, RpcResults};
-use crate::{report, rpc};
+use crate::{disk_usage, report, rpc};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -50,7 +51,12 @@ pub struct RunArgs {
     pub ethereum_url: Option<String>,
 
     /// Scenarios to run on the `--db` database, comma separated.
-    #[arg(long, value_enum, value_delimiter = ',', default_value = "rpc")]
+    #[arg(
+        long,
+        value_enum,
+        value_delimiter = ',',
+        default_value = "rpc,table-sizes,table-growth"
+    )]
     pub scenarios: Vec<Scenario>,
 
     #[command(flatten)]
@@ -61,6 +67,11 @@ pub struct RunArgs {
 pub enum Scenario {
     /// Latency and throughput of RPC methods.
     Rpc,
+    /// Size of each table and index once a build has opened the database,
+    /// migrations included.
+    TableSizes,
+    /// How much each table and index grows per new block.
+    TableGrowth,
 }
 
 /// A binary to measure, from `--binary LABEL=PATH`.
@@ -88,12 +99,33 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     let mut metadata = RunMetadata::collect(&binaries, context)?;
     let run_dir = create_run_dir(&output_dir, &run_name(&binaries, metadata.started_at))?;
 
-    // On an error, the results so far are still written.
-    let mut outcome = Ok(());
-    if let (Some(db), Some(settings)) = (&db, rpc) {
-        let mut results = Vec::new();
-        outcome = rpc::run(&binaries, db, &settings, &run_dir, &mut results);
-        metadata.rpc = Some(RpcResults { settings, results });
+    // A failed scenario doesn't stop the others, and the results so far are
+    // still written.
+    let mut errors = Vec::new();
+    if let Some(db) = &db {
+        if let Some(settings) = rpc {
+            let mut results = Vec::new();
+            if let Err(error) = rpc::run(&binaries, db, &settings, &run_dir, &mut results) {
+                errors.push(error.context("RPC load"));
+            }
+            metadata.rpc = Some(RpcResults { settings, results });
+        }
+        let table_sizes = args.scenarios.contains(&Scenario::TableSizes);
+        let table_growth = args.scenarios.contains(&Scenario::TableGrowth);
+        if table_sizes || table_growth {
+            let mut results = DiskUsageResults::new(db)?;
+            if let Err(error) = disk_usage::run(
+                &binaries,
+                db,
+                table_sizes,
+                table_growth,
+                &run_dir,
+                &mut results,
+            ) {
+                errors.push(error.context("disk usage"));
+            }
+            metadata.disk_usage = Some(results);
+        }
     }
 
     // TODO: Run the sync scenario.
@@ -101,7 +133,14 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     metadata.finish();
     metadata.write(&run_dir)?;
     report::write(&metadata, &run_dir)?;
-    outcome.with_context(|| format!("partial results in {}", run_dir.display()))?;
+    if !errors.is_empty() {
+        let errors: Vec<String> = errors.iter().map(|error| format!("{error:#}")).collect();
+        bail!(
+            "{}\npartial results in {}",
+            errors.join("\n"),
+            run_dir.display()
+        );
+    }
 
     Ok(run_dir)
 }

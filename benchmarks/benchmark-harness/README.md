@@ -32,6 +32,16 @@ Old blocks don't change, so the same seed and range give the same requests on ne
 Traces aren't cached (`--rpc.block-trace-cache-size 1`), so the trace methods execute the transactions.
 A request without a result counts as an error, and the report marks a method with errors as invalid.
 
+### Disk usage
+
+Measures how much disk Pathfinder's database takes.
+
+It has two scenarios:
+- `table-sizes`, the size of each table and index once Pathfinder has opened the snapshot, so a migration shows up as a change,
+- `table-growth`, how much each table and index grows per 1000 blocks, after syncing 2000 new blocks from the public feeder gateway.
+
+A table can shrink, since the node also prunes old trie state, so some values can be negative.
+
 ## Output
 
 Each run creates a new directory in `--output-dir`, named after its start time and the binary labels, e.g.
@@ -47,7 +57,8 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - the results of each scenario that ran
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
-- `<label>-rpc.log` holds the output of each node, with `--db`.
+- `<label>-open.log`, `<label>-table-growth.log` and `<label>-rpc.log` hold the
+  output of each node, with `--db`.
 - `corpus/<method>.json` holds the requests of each RPC method.
 
 ## Running on GCP

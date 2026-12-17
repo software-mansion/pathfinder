@@ -13,6 +13,8 @@ use time::format_description::well_known::Rfc3339;
 use crate::metadata::RunMetadata;
 use crate::rpc::{Method, MethodResult, RpcResults};
 
+mod disk_usage;
+
 const KEY_METRICS: [KeyMetric; 3] = [
     KeyMetric {
         title: "Latency p50",
@@ -139,11 +141,7 @@ impl<'a> RpcTable<'a> {
         methods: impl Iterator<Item = Method>,
         cell: impl Fn(Method, &'a str) -> String,
     ) -> String {
-        let header = self.labels.iter().enumerate().map(|(i, label)| match i {
-            0 if self.labels.len() > 1 => format!("{label} (baseline)"),
-            _ => label.to_string(),
-        });
-        let header = std::iter::once("Method".to_string()).chain(header);
+        let header = std::iter::once("Method".to_string()).chain(build_labels(&self.labels));
         let rows = methods.map(|method| {
             let cells = self.labels.iter().map(|&label| cell(method, label));
             std::iter::once(method.to_string())
@@ -228,6 +226,9 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
         let labels = m.builds.iter().map(|build| build.label.as_str());
         section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
     }
+    if let Some(disk_usage) = &m.disk_usage {
+        section(out, "Disk usage", &disk_usage::section(disk_usage))?;
+    }
     Ok(())
 }
 
@@ -290,6 +291,18 @@ fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
         results.all(settings.clients)
     );
     out
+}
+
+/// The labels, the first marked as the baseline if there are others.
+fn build_labels(labels: &[&str]) -> Vec<String> {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| match i {
+            0 if labels.len() > 1 => format!("{label} (baseline)"),
+            _ => label.to_string(),
+        })
+        .collect()
 }
 
 /// `value`, and how it changed from `baseline` if there is one.
@@ -371,6 +384,7 @@ mod tests {
                 gcp,
             },
             rpc: None,
+            disk_usage: None,
         }
     }
 
