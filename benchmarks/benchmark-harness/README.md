@@ -16,6 +16,13 @@ bench run \
 
 See `bench run --help` for all options.
 
+### Sync
+
+`sync` measures how fast Pathfinder syncs new blocks.
+In this scenario, Pathfinder syncs 2000 blocks after the snapshot, from the public feeder gateway.
+The time starts once the node is ready, so its start is left out.
+The report shows the time, and the blocks and transactions per second.
+
 ### RPC load
 
 Measures how fast Pathfinder answers JSON-RPC requests, method by method.
@@ -38,7 +45,7 @@ Measures how much disk Pathfinder's database takes.
 
 It has two scenarios:
 - `table-sizes`, the size of each table and index once Pathfinder has opened the snapshot, so a migration shows up as a change,
-- `table-growth`, how much each table and index grows per 1000 blocks, after syncing 2000 new blocks from the public feeder gateway.
+- `table-growth`, how much each table and index grows per 1000 blocks, while `sync` syncs new blocks, so it needs `sync` too.
 
 A table can shrink, since the node also prunes old trie state, so some values can be negative.
 
@@ -72,7 +79,7 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - the results of each scenario that ran
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
-- `<label>-open.log`, `<label>-table-growth.log` and `<label>-rpc.log` hold the
+- `<label>-open.log`, `<label>-sync.log` and `<label>-rpc.log` hold the
   output of each node, with `--db`.
 - `corpus/<method>.json` holds the requests of each RPC method.
 

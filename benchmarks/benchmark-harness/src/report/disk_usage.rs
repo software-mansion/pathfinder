@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::{build_labels, table};
-use crate::disk_usage::{DiskUsage, DiskUsageResults, ObjectSize, Sizes, GROWTH_BLOCKS};
+use crate::disk_usage::{DiskUsage, DiskUsageResults, ObjectSize, Sizes};
+use crate::sync::SYNC_BLOCKS;
 
 pub(super) fn section(results: &DiskUsageResults) -> String {
     let Some(baseline) = results.builds.first() else {
@@ -193,7 +194,7 @@ fn table_growth(results: &DiskUsageResults) -> String {
         sizes.iter().map(|sizes| Some(sizes.used_bytes())),
     ));
     format!(
-        "Each build synced {GROWTH_BLOCKS} blocks after block {} from the public feeder gateway, \
+        "Each build synced {SYNC_BLOCKS} blocks after block {} from the public feeder gateway, \
          and a few more before it stopped: {}. Free pages are left out, since a node reuses them. \
          A table can shrink, since a node also deletes rows, e.g. Merkle trie state older than it \
          keeps.\n\n{}",

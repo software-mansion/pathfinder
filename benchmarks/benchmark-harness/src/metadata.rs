@@ -10,6 +10,7 @@ use crate::compile::CompileResults;
 use crate::disk_usage::DiskUsageResults;
 use crate::rpc::RpcResults;
 use crate::run::Binary;
+use crate::sync::SyncResults;
 
 /// Version of the `metadata.json` format.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -43,6 +44,7 @@ pub struct RunMetadata {
     pub compile: Option<CompileResults>,
     pub rpc: Option<RpcResults>,
     pub disk_usage: Option<DiskUsageResults>,
+    pub sync: Option<SyncResults>,
 }
 
 /// One measured Pathfinder build.
@@ -98,6 +100,7 @@ impl RunMetadata {
             compile: None,
             rpc: None,
             disk_usage: None,
+            sync: None,
         })
     }
 
