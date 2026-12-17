@@ -6,7 +6,7 @@ If you believe you have found a security vulnerability in Pathfinder, please rep
 
 Please do **not** report security vulnerabilities through public GitHub issues, discussions, or pull requests.
 
-Instead, please [report the vulnerability privately through GitHub](https://github.com/software-mansion/pathfinder/security/advisories/new).
+Instead, please report the vulnerability by email to [security@swmansion.com](mailto:security@swmansion.com).
 
 Please include as much of the information listed below as you can to help us better understand and resolve the issue:
 
