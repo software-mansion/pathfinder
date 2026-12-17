@@ -141,10 +141,17 @@ impl Transaction<'_> {
                 &running_event_filter.filter.compress_bitmap()
             ])?;
 
-            *running_event_filter = RunningEventFilter {
-                filter: AggregateBloom::new(block_number + 1),
-                next_block: block_number + 1,
-            };
+            // The running filter is shared by all connections and is rotated
+            // here, i.e. _before_ this transaction commits. Readers whose
+            // snapshot predates the commit cannot see the row inserted above
+            // yet, so keep the completed filter around in memory for them
+            // (see `load_event_filter_range`).
+            let completed = std::mem::replace(
+                &mut running_event_filter.filter,
+                AggregateBloom::new(block_number + 1),
+            );
+            running_event_filter.next_block = block_number + 1;
+            running_event_filter.last_completed = Some(Arc::new(completed));
         }
 
         Ok(())
@@ -493,6 +500,23 @@ impl Transaction<'_> {
 
         let running_event_filter = self.running_event_filter.lock().unwrap();
 
+        // The most recently completed range may already have been rotated out
+        // of the running filter by a write transaction that has not committed
+        // yet (or committed after this transaction's snapshot was taken), in
+        // which case it is not visible in the `event_filters` table to us.
+        // Without this, queries for the last blocks of a range would silently
+        // return no events in that window.
+        if let Some(completed) = &running_event_filter.last_completed {
+            let overlaps = completed.from_block <= end_block && completed.to_block >= start_block;
+            let already_loaded = event_filters
+                .iter()
+                .any(|f| f.from_block == completed.from_block);
+            if overlaps && !already_loaded {
+                event_filters.push(Arc::clone(completed));
+                event_filters.sort_by_key(|filter| filter.from_block);
+            }
+        }
+
         // There are no event filters in the database yet or the loaded ones
         // don't cover the requested range.
         let should_include_running = event_filters.last().is_none_or(|last| {
@@ -607,6 +631,10 @@ impl BloomFilter {
 pub(crate) struct RunningEventFilter {
     pub(crate) filter: AggregateBloom,
     pub(crate) next_block: BlockNumber,
+    /// The last completed (full) range filter, kept in memory after rotation
+    /// so that readers whose database snapshot does not yet contain the
+    /// corresponding `event_filters` row still see it.
+    pub(crate) last_completed: Option<Arc<AggregateBloom>>,
 }
 
 impl RunningEventFilter {
@@ -627,6 +655,7 @@ impl RunningEventFilter {
             return Ok(Self {
                 filter: AggregateBloom::new(BlockNumber::GENESIS),
                 next_block: BlockNumber::GENESIS,
+                last_completed: None,
             });
         };
 
@@ -658,7 +687,11 @@ impl RunningEventFilter {
         // Check whether the running event filter was stored during graceful
         // shutdown.
         let running_event_filter = if next_block == latest + 1 {
-            Self { filter, next_block }
+            Self {
+                filter,
+                next_block,
+                last_completed: None,
+            }
         } else {
             tracing::info!("Running event filter was not stored during last shutdown, rebuilding.");
             Self::rebuild(tx, latest)?
@@ -708,6 +741,7 @@ impl RunningEventFilter {
                 return Ok(RunningEventFilter {
                     filter: AggregateBloom::new(next_block),
                     next_block,
+                    last_completed: None,
                 });
             }
             Some(last_to_block) => last_to_block + 1,
@@ -801,6 +835,7 @@ impl RunningEventFilter {
         Ok(Self {
             filter,
             next_block: latest + 1,
+            last_completed: None,
         })
     }
 }
