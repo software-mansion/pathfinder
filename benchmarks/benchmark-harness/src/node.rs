@@ -12,10 +12,11 @@ use rustix::process::{kill_process, Pid, Signal};
 use crate::run::{sanitize_label, Binary};
 
 const MONITOR_ADDRESS: &str = "127.0.0.1:9090";
+const RPC_ADDRESS: &str = "127.0.0.1:9545";
 
 /// Pathfinder gives its tasks 10 s, then saves its state and closes the
 /// database, which can take a while more on a large one.
-const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Starknet network of the database, named like Pathfinder's `--network`.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -53,11 +54,26 @@ impl StarknetNetwork {
     }
 }
 
+/// The database the nodes start on, and what they need to open it.
+#[derive(Debug, Clone, Copy)]
+pub struct Database<'a> {
+    pub path: &'a Path,
+    pub starknet_network: StarknetNetwork,
+    pub ethereum_url: &'a str,
+}
+
+/// Where a node listens.
+#[derive(Debug, Clone, Copy)]
+pub struct Addresses {
+    pub monitor: SocketAddr,
+    pub rpc: SocketAddr,
+}
+
 /// A running Pathfinder on its own copy of the database. Dropping it stops the
 /// process and removes the copy, also on errors and panics.
 pub struct Node {
     child: Child,
-    monitor: SocketAddr,
+    addresses: Addresses,
     // Dropped after the process is stopped in `Drop for Node`.
     data_dir: DataDir,
 }
@@ -65,30 +81,34 @@ pub struct Node {
 impl Node {
     pub fn spawn(
         binary: &Path,
-        db: &Path,
+        db: &Database<'_>,
         data_dir: PathBuf,
-        starknet_network: StarknetNetwork,
-        ethereum_url: &str,
-        monitor: SocketAddr,
+        addresses: Addresses,
         log: &Path,
     ) -> Result<Self> {
-        // Otherwise a leftover node would answer `/ready` for this one.
-        TcpListener::bind(monitor).with_context(|| format!("{monitor} is already in use"))?;
+        // Otherwise a leftover node would answer for this one.
+        for address in [addresses.monitor, addresses.rpc] {
+            TcpListener::bind(address).with_context(|| format!("{address} is already in use"))?;
+        }
 
         let data_dir = DataDir::create(data_dir)?;
         // Reflinks on XFS, so it's instant and only changed pages take space.
-        let db_copy = data_dir.0.join(starknet_network.db_file());
-        std::fs::copy(db, &db_copy).context("copying the database")?;
+        let db_copy = data_dir.0.join(db.starknet_network.db_file());
+        std::fs::copy(db.path, &db_copy).context("copying the database")?;
 
         let log = File::create(log).with_context(|| format!("creating {}", log.display()))?;
         let child = Command::new(binary)
             .arg("--data-directory")
             .arg(&data_dir.0)
-            .args(["--network", starknet_network.name()])
+            .args(["--network", db.starknet_network.name()])
             .args(["--sync.enable", "false"])
-            .args(["--monitor-address", &monitor.to_string()])
+            .args(["--monitor-address", &addresses.monitor.to_string()])
+            .args(["--http-rpc", &addresses.rpc.to_string()])
+            // Otherwise traces of the few blocks the requests use stay cached,
+            // and tracing them measures only the cache.
+            .args(["--rpc.block-trace-cache-size", "1"])
             // Not an argument, so an API key in the URL doesn't show in `ps`.
-            .env("PATHFINDER_ETHEREUM_API_URL", ethereum_url)
+            .env("PATHFINDER_ETHEREUM_API_URL", db.ethereum_url)
             .stdout(log.try_clone()?)
             .stderr(log)
             .spawn()
@@ -96,7 +116,7 @@ impl Node {
 
         Ok(Self {
             child,
-            monitor,
+            addresses,
             data_dir,
         })
     }
@@ -104,7 +124,7 @@ impl Node {
     /// Wait until `/ready` answers. The monitor port only opens after the
     /// migration, right before the node becomes ready.
     pub fn wait_until_ready(&mut self) -> Result<()> {
-        let url = format!("http://{}/ready", self.monitor);
+        let url = format!("http://{}/ready", self.addresses.monitor);
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(1)))
             .build()
@@ -117,6 +137,15 @@ impl Node {
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Fails if the process has exited, e.g. after a crash under load or a
+    /// Ctrl+C in the terminal, which stops the node too.
+    pub fn ensure_running(&mut self) -> Result<()> {
+        match self.child.try_wait()? {
+            Some(status) => bail!("exited: {status}"),
+            None => Ok(()),
         }
     }
 
@@ -137,6 +166,11 @@ impl Node {
         self.child.kill()?;
         self.child.wait()?;
         bail!("did not stop within {timeout:?}, killed it")
+    }
+
+    /// Base URL of the HTTP RPC server.
+    pub fn rpc_base_url(&self) -> String {
+        format!("http://{}", self.addresses.rpc)
     }
 
     pub fn pid(&self) -> u32 {
@@ -174,25 +208,17 @@ impl Drop for DataDir {
 
 /// Start `binary` on a fresh copy of `db` with a cold page cache, and wait
 /// until it is ready.
-pub fn start(
-    binary: &Binary,
-    db: &Path,
-    starknet_network: StarknetNetwork,
-    ethereum_url: &str,
-    log: &Path,
-) -> Result<Node> {
+pub fn start(binary: &Binary, db: &Database<'_>, log: &Path) -> Result<Node> {
     drop_page_cache();
-    let data_dir = db.with_file_name(format!("node-{}", sanitize_label(&binary.label)));
-    let mut node = Node::spawn(
-        &binary.path,
-        db,
-        data_dir,
-        starknet_network,
-        ethereum_url,
-        MONITOR_ADDRESS.parse()?,
-        log,
-    )
-    .with_context(|| format!("starting {}", binary.label))?;
+    let data_dir = db
+        .path
+        .with_file_name(format!("node-{}", sanitize_label(&binary.label)));
+    let addresses = Addresses {
+        monitor: MONITOR_ADDRESS.parse()?,
+        rpc: RPC_ADDRESS.parse()?,
+    };
+    let mut node = Node::spawn(&binary.path, db, data_dir, addresses, log)
+        .with_context(|| format!("starting {}", binary.label))?;
     node.wait_until_ready()
         .with_context(|| format!("{}, see {}", binary.label, log.display()))?;
     Ok(node)

@@ -1,6 +1,7 @@
 //! `report.md`: a human-readable summary of a run, rendered from its
 //! metadata.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -10,6 +11,148 @@ use tabled::settings::Style;
 use time::format_description::well_known::Rfc3339;
 
 use crate::metadata::RunMetadata;
+use crate::rpc::{Method, MethodResult, RpcResults};
+
+const KEY_METRICS: [KeyMetric; 3] = [
+    KeyMetric {
+        title: "Latency p50",
+        concurrent: false,
+        value: |result| result.sequential.p50_ms,
+        format: ms,
+    },
+    KeyMetric {
+        title: "Latency p99",
+        concurrent: false,
+        value: |result| result.sequential.p99_ms,
+        format: ms,
+    },
+    KeyMetric {
+        title: "Requests per second",
+        concurrent: true,
+        value: |result| result.concurrent.requests_per_s,
+        format: per_s,
+    },
+];
+
+/// A metric with a comparison table of its own.
+struct KeyMetric {
+    title: &'static str,
+    /// Measured with all clients, not just one.
+    concurrent: bool,
+    value: fn(&MethodResult) -> f64,
+    format: fn(f64) -> String,
+}
+
+/// The RPC results by method and build.
+struct RpcTable<'a> {
+    /// In the order the builds ran, so the baseline comes first.
+    labels: Vec<&'a str>,
+    methods: BTreeSet<Method>,
+    results: BTreeMap<(Method, &'a str), &'a MethodResult>,
+}
+
+impl<'a> RpcTable<'a> {
+    fn new(rpc: &'a RpcResults, labels: Vec<&'a str>) -> Self {
+        Self {
+            labels,
+            methods: rpc.results.iter().map(|result| result.method).collect(),
+            results: rpc
+                .results
+                .iter()
+                .map(|result| ((result.method, result.label.as_str()), result))
+                .collect(),
+        }
+    }
+
+    fn get(&self, method: Method, label: &'a str) -> Option<&'a MethodResult> {
+        self.results.get(&(method, label)).copied()
+    }
+
+    fn compare(&self, metric: &KeyMetric) -> String {
+        let value = |method, label| self.get(method, label).map(metric.value);
+        self.by_build(self.methods.iter().copied(), |method, label| {
+            let baseline = self.labels[0];
+            let baseline = (label != baseline)
+                .then(|| value(method, baseline))
+                .flatten();
+            value(method, label).map_or("-".into(), |value| {
+                with_change(value, baseline, metric.format)
+            })
+        })
+    }
+
+    /// The methods with errors, or a note that there are none.
+    fn errors(&self) -> String {
+        let errors = |method, label| self.get(method, label).map_or(0, MethodResult::errors);
+        let failed: Vec<_> = self
+            .methods
+            .iter()
+            .copied()
+            .filter(|&method| self.labels.iter().any(|&label| errors(method, label) > 0))
+            .collect();
+        if failed.is_empty() {
+            return "No errors.".into();
+        }
+        self.by_build(failed.into_iter(), |method, label| {
+            errors_cell(errors(method, label))
+        })
+    }
+
+    fn all(&self, concurrent_clients: usize) -> String {
+        let rows = self.methods.iter().flat_map(|&method| {
+            self.labels.iter().filter_map(move |&label| {
+                let result = self.get(method, label)?;
+                let (seq, conc) = (&result.sequential, &result.concurrent);
+                Some([
+                    method.to_string(),
+                    label.to_string(),
+                    ms(seq.p50_ms),
+                    ms(seq.p95_ms),
+                    ms(seq.p99_ms),
+                    per_s(conc.requests_per_s),
+                    ms(conc.p50_ms),
+                    ms(conc.p95_ms),
+                    ms(conc.p99_ms),
+                    errors_cell(result.errors()),
+                ])
+            })
+        });
+        let (one, all) = (clients(1), clients(concurrent_clients));
+        let header = [
+            "Method".into(),
+            "Label".into(),
+            format!("p50, {one}"),
+            format!("p95, {one}"),
+            format!("p99, {one}"),
+            format!("req/s, {all}"),
+            format!("p50, {all}"),
+            format!("p95, {all}"),
+            format!("p99, {all}"),
+            "Errors".into(),
+        ];
+        table(header, rows)
+    }
+
+    /// A row per method, with a column per build.
+    fn by_build(
+        &self,
+        methods: impl Iterator<Item = Method>,
+        cell: impl Fn(Method, &'a str) -> String,
+    ) -> String {
+        let header = self.labels.iter().enumerate().map(|(i, label)| match i {
+            0 if self.labels.len() > 1 => format!("{label} (baseline)"),
+            _ => label.to_string(),
+        });
+        let header = std::iter::once("Method".to_string()).chain(header);
+        let rows = methods.map(|method| {
+            let cells = self.labels.iter().map(|&label| cell(method, label));
+            std::iter::once(method.to_string())
+                .chain(cells)
+                .collect::<Vec<_>>()
+        });
+        table(header, rows)
+    }
+}
 
 /// Write `report.md` into the run directory.
 pub fn write(metadata: &RunMetadata, run_dir: &Path) -> Result<()> {
@@ -80,7 +223,84 @@ fn write_report(out: &mut String, m: &RunMetadata) -> std::fmt::Result {
             .map(|(key, value)| [key.clone(), value.clone()]);
         section(out, "Context", &table(["Key", "Value"], context))?;
     }
+
+    if let Some(rpc) = &m.rpc {
+        let labels = m.builds.iter().map(|build| build.label.as_str());
+        section(out, "RPC", &rpc_section(rpc, labels.collect()))?;
+    }
     Ok(())
+}
+
+fn ms(value: f64) -> String {
+    format!("{value:.2} ms")
+}
+
+/// Any error makes the timings incomparable, so it can't be missed.
+fn errors_cell(count: usize) -> String {
+    match count {
+        0 => "0".into(),
+        _ => format!("{count}, invalid"),
+    }
+}
+
+fn per_s(value: f64) -> String {
+    format!("{value:.0}")
+}
+
+/// "1 client" or "8 clients".
+fn clients(count: usize) -> String {
+    match count {
+        1 => "1 client".into(),
+        _ => format!("{count} clients"),
+    }
+}
+
+/// The key metrics compared across builds, then all the numbers, collapsed.
+fn rpc_section(rpc: &RpcResults, labels: Vec<&str>) -> String {
+    let settings = &rpc.settings;
+    let results = RpcTable::new(rpc, labels);
+    let mut out = format!(
+        "Each method ran {} s with 1 client, which gives its latency, then {} s with {} at once, \
+         which gives its throughput. Requests from blocks {}, seed {}, in `corpus/`. Changes are \
+         against the baseline. A method with errors is invalid.\n",
+        settings.seconds,
+        settings.seconds,
+        clients(settings.clients),
+        settings.blocks,
+        settings.seed,
+    );
+    for metric in &KEY_METRICS {
+        let count = if metric.concurrent {
+            settings.clients
+        } else {
+            1
+        };
+        let _ = write!(
+            out,
+            "\n### {}, {}\n\n{}\n",
+            metric.title,
+            clients(count),
+            results.compare(metric)
+        );
+    }
+    let _ = write!(out, "\n### Errors\n\n{}\n", results.errors());
+    let _ = write!(
+        out,
+        "\n<details><summary>All results</summary>\n\n{}\n\n</details>",
+        results.all(settings.clients)
+    );
+    out
+}
+
+/// `value`, and how it changed from `baseline` if there is one.
+fn with_change(value: f64, baseline: Option<f64>, format: fn(f64) -> String) -> String {
+    match baseline {
+        Some(baseline) if baseline > 0.0 => {
+            let change = ((value / baseline - 1.0) * 100.0).round() as i64;
+            format!("{} ({change:+}%)", format(value))
+        }
+        _ => format(value),
+    }
 }
 
 fn section(out: &mut String, title: &str, body: &str) -> std::fmt::Result {
@@ -89,11 +309,14 @@ fn section(out: &mut String, title: &str, body: &str) -> std::fmt::Result {
 
 /// A Markdown table. Cells are escaped, so a `|` in a value does not break
 /// the table.
-fn table<const N: usize>(header: [&str; N], rows: impl IntoIterator<Item = [String; N]>) -> String {
+fn table<R: IntoIterator<Item = String>>(
+    header: impl IntoIterator<Item = impl AsRef<str>>,
+    rows: impl IntoIterator<Item = R>,
+) -> String {
     let mut builder = Builder::default();
-    builder.push_record(header);
+    builder.push_record(header.into_iter().map(|cell| cell.as_ref().to_string()));
     for row in rows {
-        builder.push_record(row.iter().map(|cell| escape(cell)));
+        builder.push_record(row.into_iter().map(|cell| escape(&cell)));
     }
     builder.build().with(Style::markdown()).to_string()
 }
@@ -123,6 +346,7 @@ mod tests {
 
     use super::*;
     use crate::metadata::{Build, Gcp, Machine, SCHEMA_VERSION};
+    use crate::rpc::{BlockRange, Phase, Settings};
 
     fn metadata(gcp: Option<Gcp>) -> RunMetadata {
         RunMetadata {
@@ -146,6 +370,7 @@ mod tests {
                 memory_total_mib: 61440,
                 gcp,
             },
+            rpc: None,
         }
     }
 
@@ -162,6 +387,84 @@ mod tests {
         assert!(report.contains("| main | `0123abcd` |"));
         assert!(report.contains("| GCP machine type | c4-standard-16 |"));
         assert!(report.contains("| run_url | https://example.com |"));
+    }
+
+    fn rpc(results: Vec<MethodResult>) -> RunMetadata {
+        let mut metadata = metadata(None);
+        metadata.builds = ["v0.24.3", "main"]
+            .into_iter()
+            .filter(|&label| results.iter().any(|result| result.label == label))
+            .map(|label| Build {
+                label: label.into(),
+                commit: None,
+            })
+            .collect();
+        metadata.rpc = Some(RpcResults {
+            settings: Settings {
+                seed: 1,
+                blocks: BlockRange { from: 10, to: 20 },
+                seconds: 30,
+                clients: 8,
+            },
+            results,
+        });
+        metadata
+    }
+
+    fn result(label: &str, p50_ms: f64, requests_per_s: f64, errors: usize) -> MethodResult {
+        let phase = Phase {
+            requests: 1000,
+            errors,
+            requests_per_s,
+            p50_ms,
+            p95_ms: 2.5,
+            p99_ms: 9.0,
+        };
+        MethodResult {
+            method: Method::Call,
+            label: label.into(),
+            sequential: phase.clone(),
+            concurrent: phase,
+        }
+    }
+
+    #[test]
+    fn compares_rpc_results_with_the_baseline() {
+        let report = normalize(&render(&rpc(vec![
+            result("v0.24.3", 1.0, 800.0, 0),
+            result("main", 1.234, 600.4, 3),
+        ])));
+        assert!(report.contains("then 30 s with 8 clients at once, which gives its throughput."));
+        assert!(report.contains("### Latency p50, 1 client"));
+        assert!(report.contains("### Requests per second, 8 clients"));
+        assert!(
+            report.contains("| p50, 1 client | p95, 1 client | p99, 1 client | req/s, 8 clients |")
+        );
+        assert!(report.contains("| Method | v0.24.3 (baseline) | main |"));
+        assert!(report.contains("| starknet_call | 1.00 ms | 1.23 ms (+23%) |"));
+        assert!(report.contains("| starknet_call | 0 | 6, invalid |"));
+        assert!(report.contains(
+            "| starknet_call | main | 1.23 ms | 2.50 ms | 9.00 ms | 600 | 1.23 ms | 2.50 ms | \
+             9.00 ms | 6, invalid |"
+        ));
+    }
+
+    #[test]
+    fn shows_the_change_from_the_baseline() {
+        assert_eq!(with_change(1.234, Some(1.0), ms), "1.23 ms (+23%)");
+        assert_eq!(with_change(600.0, Some(800.0), per_s), "600 (-25%)");
+        assert_eq!(with_change(1.0, Some(1.0), ms), "1.00 ms (+0%)");
+        // Nothing to compare with.
+        assert_eq!(with_change(1.0, Some(0.0), ms), "1.00 ms");
+        assert_eq!(with_change(1.0, None, ms), "1.00 ms");
+    }
+
+    #[test]
+    fn renders_rpc_results_of_one_build() {
+        let report = normalize(&render(&rpc(vec![result("main", 1.0, 800.0, 0)])));
+        assert!(report.contains("| Method | main |"));
+        assert!(report.contains("| starknet_call | 1.00 ms |"));
+        assert!(report.contains("No errors."));
     }
 
     #[test]

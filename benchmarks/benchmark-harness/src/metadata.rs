@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::rpc::RpcResults;
 use crate::run::Binary;
 
 /// Version of the `metadata.json` format.
@@ -37,6 +38,7 @@ pub struct RunMetadata {
     pub context: BTreeMap<String, String>,
     pub builds: Vec<Build>,
     pub machine: Machine,
+    pub rpc: Option<RpcResults>,
 }
 
 /// One measured Pathfinder build.
@@ -89,6 +91,7 @@ impl RunMetadata {
             context,
             builds,
             machine: Machine::collect()?,
+            rpc: None,
         })
     }
 

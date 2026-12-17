@@ -4,8 +4,6 @@ The benchmark harness is a tool for running Pathfinder performance benchmarks an
 
 It is a standalone crate, not part of the Pathfinder workspace.
 
-<!-- TODO: Add scenarios -->
-
 ## Usage
 
 ```sh
@@ -17,6 +15,22 @@ bench run \
 ```
 
 See `bench run --help` for all options.
+
+### RPC load
+
+Measures how fast Pathfinder answers JSON-RPC requests, method by method.
+
+Each method runs for 30 s after a 10 s warmup, twice:
+- with one client, which gives its latency (p50, p99),
+- with one client per CPU at once, which gives its throughput (requests per second).
+
+Requests are built from blocks sampled from `--rpc-blocks` with `--rpc-seed`, and saved in `corpus/`.
+Every binary gets the same requests, and must answer all of them.
+Old blocks don't change, so the same seed and range give the same requests on newer snapshots.
+
+`starknet_getEvents` is measured twice, with an address and key filter over 100 blocks, and with a key only filter over 1000 blocks.
+Traces aren't cached (`--rpc.block-trace-cache-size 1`), so the trace methods execute the transactions.
+A request without a result counts as an error, and the report marks a method with errors as invalid.
 
 ## Output
 
@@ -30,8 +44,11 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - the `--context` pairs
   - the machine, i.e. OS, kernel, CPU, memory, and on GCP the machine type, zone
     and CPU platform, since VMs of the same type can get different CPUs
+  - the results of each scenario that ran
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
+- `<label>-rpc.log` holds the output of each node, with `--db`.
+- `corpus/<method>.json` holds the requests of each RPC method.
 
 ## Running on GCP
 
