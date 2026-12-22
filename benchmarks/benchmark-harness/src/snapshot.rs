@@ -1,6 +1,7 @@
 //! The scenarios that start each build on a copy of the snapshot: table
 //! sizes, sync and table growth. A build opens the snapshot once, which runs
-//! its migrations, then syncs on the same copy, so a migration runs once.
+//! its migrations, then syncs on the same copy, so a migration runs once. If
+//! the RPC load ran before, its copy is used.
 
 use std::path::Path;
 
@@ -54,7 +55,7 @@ impl Scenarios {
 
 impl Results {
     /// What `scenarios` need to start from, with no builds yet.
-    pub fn new(db: &Database<'_>, scenarios: Scenarios) -> Result<Self> {
+    fn new(db: &Database<'_>, scenarios: Scenarios) -> Result<Self> {
         let disk_usage = scenarios.table_sizes || scenarios.table_growth;
         Ok(Self {
             disk_usage: disk_usage.then(|| DiskUsageResults::new(db)).transpose()?,
@@ -63,93 +64,94 @@ impl Results {
     }
 }
 
-/// Run `scenarios` with every build, adding to `results` as it goes. A build
-/// that fails doesn't stop the others.
-pub fn run(
-    binaries: &[Binary],
-    db: &Database<'_>,
+/// Measures the scenarios, one build after another.
+pub struct SnapshotRun<'a> {
+    db: &'a Database<'a>,
     scenarios: Scenarios,
-    run_dir: &Path,
-    results: &mut Results,
-) -> Result<()> {
-    let snapshot = open_snapshot(db.path)?;
-    // Read only if a build leaves the data as is, as it takes a while.
-    let mut snapshot_sizes: Option<Sizes> = None;
-    let mut errors = Vec::new();
-    for binary in binaries {
-        let measured = measure_build(
-            binary,
+    run_dir: &'a Path,
+    snapshot: Connection,
+    /// Read only if a build leaves the data as is, as it takes a while.
+    snapshot_sizes: Option<Sizes>,
+    results: Results,
+}
+
+impl<'a> SnapshotRun<'a> {
+    pub fn new(db: &'a Database<'a>, scenarios: Scenarios, run_dir: &'a Path) -> Result<Self> {
+        Ok(Self {
             db,
             scenarios,
             run_dir,
-            &snapshot,
-            &mut snapshot_sizes,
-            results,
-        );
-        if let Err(error) = measured {
-            errors.push(format!("{}: {error:#}", binary.label));
-        }
+            snapshot: open_snapshot(db.path)?,
+            snapshot_sizes: None,
+            results: Results::new(db, scenarios)?,
+        })
     }
-    ensure!(errors.is_empty(), errors.join("\n"));
-    Ok(())
-}
 
-/// Run `scenarios` with `binary`, adding to `results`.
-fn measure_build(
-    binary: &Binary,
-    db: &Database<'_>,
-    scenarios: Scenarios,
-    run_dir: &Path,
-    snapshot: &Connection,
-    snapshot_sizes: &mut Option<Sizes>,
-    results: &mut Results,
-) -> Result<()> {
-    let label = &binary.label;
-    let log = |name: &str| run_dir.join(format!("{}-{name}.log", sanitize_label(label)));
+    /// Run the scenarios with `binary`, adding to the results as it goes.
+    /// `opened` is a stopped node of the same build, whose copy is reused.
+    /// Without one, the build opens a new copy.
+    pub fn measure(&mut self, binary: &Binary, opened: Option<Node>) -> Result<()> {
+        let label = &binary.label;
+        let log = |name: &str| {
+            self.run_dir
+                .join(format!("{}-{name}.log", sanitize_label(label)))
+        };
 
-    eprintln!("Opening the database with {label}");
-    // Kept for syncing, so a migration runs once.
-    let mut node = node::start(binary, db, &log("open"))?;
-    node.stop(node::STOP_TIMEOUT)?;
-    let sizes_before_sync = match &mut results.disk_usage {
-        Some(disk_usage) => {
-            let (revision, sizes) = sizes_after_open(
-                &node,
-                label,
-                disk_usage.snapshot_revision,
-                snapshot,
-                snapshot_sizes,
-            )?;
-            // Added before syncing, so the sizes are kept if syncing fails.
-            disk_usage.builds.push(DiskUsage {
-                label: label.clone(),
-                revision,
-                table_sizes: scenarios.table_sizes.then(|| sizes.clone()),
-                table_growth: None,
-            });
-            Some(sizes)
-        }
-        None => None,
-    };
+        let mut node = match opened {
+            Some(node) => node,
+            None => {
+                eprintln!("Opening the database with {label}");
+                let mut node = node::start(binary, self.db, &log("open"))?;
+                node.stop(node::STOP_TIMEOUT)?;
+                node
+            }
+        };
+        let sizes_before_sync = match &mut self.results.disk_usage {
+            Some(disk_usage) => {
+                let (revision, sizes) = sizes_after_open(
+                    &node,
+                    label,
+                    disk_usage.snapshot_revision,
+                    &self.snapshot,
+                    &mut self.snapshot_sizes,
+                )?;
+                // Added before syncing, so the sizes are kept if syncing fails.
+                disk_usage.builds.push(DiskUsage {
+                    label: label.clone(),
+                    revision,
+                    table_sizes: self.scenarios.table_sizes.then(|| sizes.clone()),
+                    table_growth: None,
+                });
+                Some(sizes)
+            }
+            None => None,
+        };
 
-    let Some(sync) = &mut results.sync else {
-        return Ok(());
-    };
-    eprintln!("Syncing {SYNC_BLOCKS} blocks with {label}");
-    let result =
-        sync::measure(&mut node, binary, db, &log("sync"), sync.from_block).context("syncing")?;
-    sync.builds.push(result);
+        let Some(sync) = &mut self.results.sync else {
+            return Ok(());
+        };
+        eprintln!("Syncing {SYNC_BLOCKS} blocks with {label}");
+        let result = sync::measure(&mut node, binary, self.db, &log("sync"), sync.from_block)
+            .context("syncing")?;
+        sync.builds.push(result);
 
-    if scenarios.table_growth {
-        if let (Some(before), Some(disk_usage)) = (sizes_before_sync, &mut results.disk_usage) {
-            let copy = open_copy(node.db_copy_path())?;
-            let growth = disk_usage::growth(&copy, sync.from_block, &before)?;
-            if let Some(build) = disk_usage.builds.last_mut() {
-                build.table_growth = Some(growth);
+        if self.scenarios.table_growth {
+            if let (Some(before), Some(disk_usage)) =
+                (sizes_before_sync, &mut self.results.disk_usage)
+            {
+                let copy = open_copy(node.db_copy_path())?;
+                let growth = disk_usage::growth(&copy, sync.from_block, &before)?;
+                if let Some(build) = disk_usage.builds.last_mut() {
+                    build.table_growth = Some(growth);
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
+
+    pub fn into_results(self) -> Results {
+        self.results
+    }
 }
 
 /// The schema revision and the sizes of the copy of the stopped `node`. If it
