@@ -12,6 +12,9 @@ use crate::prelude::*;
 pub(crate) mod compression {
     use std::sync::LazyLock;
 
+    use zstd::bulk::{Compressor, Decompressor};
+    use zstd::dict::{DecoderDictionary, EncoderDictionary};
+
     /// Compression level to use.
     ///
     /// Note that our dictionaries are optimized to be used with level 10.
@@ -22,64 +25,145 @@ pub(crate) mod compression {
     const MAX_TRANSACTIONS_UNCOMPRESSED_SIZE: usize = 128usize * 1024 * 1024;
     /// The maximum allowed uncompressed size of a serialized blob of events.
     const MAX_EVENTS_UNCOMPRESSED_SIZE: usize = 128usize * 1024 * 1024;
+    /// The maximum allowed uncompressed size of a [block
+    /// payload](super::BlockPayload).
+    const MAX_BLOCK_UNCOMPRESSED_SIZE: usize =
+        MAX_TRANSACTIONS_UNCOMPRESSED_SIZE + MAX_EVENTS_UNCOMPRESSED_SIZE + size_of::<u32>();
 
-    static ZSTD_TXS_ENCODER_DICTIONARY: LazyLock<zstd::dict::EncoderDictionary<'static>> =
-        LazyLock::new(|| {
-            zstd::dict::EncoderDictionary::new(
-                include_bytes!("../assets/txs.zdict"),
-                ZSTD_COMPRESSION_LEVEL,
-            )
+    static BLOCK_DICTIONARY: &[u8] = include_bytes!("../assets/block.zdict");
+    // Used only by migrations, for rows written before revision 78.
+    static LEGACY_TXS_DICTIONARY: &[u8] = include_bytes!("../assets/txs.zdict");
+    static LEGACY_EVENTS_DICTIONARY: &[u8] = include_bytes!("../assets/events.zdict");
+
+    pub(crate) fn new_block_compressor() -> std::io::Result<Compressor<'static>> {
+        static DICTIONARY: LazyLock<EncoderDictionary<'static>> =
+            LazyLock::new(|| EncoderDictionary::new(BLOCK_DICTIONARY, ZSTD_COMPRESSION_LEVEL));
+        Compressor::with_prepared_dictionary(&DICTIONARY)
+    }
+
+    pub(super) fn decompress_block(input: &[u8]) -> std::io::Result<Vec<u8>> {
+        static DICTIONARY: LazyLock<DecoderDictionary<'static>> =
+            LazyLock::new(|| DecoderDictionary::new(BLOCK_DICTIONARY));
+        Decompressor::with_prepared_dictionary(&DICTIONARY)?
+            .decompress(input, MAX_BLOCK_UNCOMPRESSED_SIZE)
+    }
+
+    pub(crate) fn new_legacy_txs_compressor() -> std::io::Result<Compressor<'static>> {
+        static DICTIONARY: LazyLock<EncoderDictionary<'static>> =
+            LazyLock::new(|| EncoderDictionary::new(LEGACY_TXS_DICTIONARY, ZSTD_COMPRESSION_LEVEL));
+        Compressor::with_prepared_dictionary(&DICTIONARY)
+    }
+
+    pub(crate) fn new_legacy_events_compressor() -> std::io::Result<Compressor<'static>> {
+        static DICTIONARY: LazyLock<EncoderDictionary<'static>> = LazyLock::new(|| {
+            EncoderDictionary::new(LEGACY_EVENTS_DICTIONARY, ZSTD_COMPRESSION_LEVEL)
         });
-    static ZSTD_EVENTS_ENCODER_DICTIONARY: LazyLock<zstd::dict::EncoderDictionary<'static>> =
-        LazyLock::new(|| {
-            zstd::dict::EncoderDictionary::new(
-                include_bytes!("../assets/events.zdict"),
-                ZSTD_COMPRESSION_LEVEL,
-            )
-        });
-
-    static ZSTD_TXS_DECODER_DICTIONARY: LazyLock<zstd::dict::DecoderDictionary<'static>> =
-        LazyLock::new(|| zstd::dict::DecoderDictionary::new(include_bytes!("../assets/txs.zdict")));
-    static ZSTD_EVENTS_DECODER_DICTIONARY: LazyLock<zstd::dict::DecoderDictionary<'static>> =
-        LazyLock::new(|| {
-            zstd::dict::DecoderDictionary::new(include_bytes!("../assets/events.zdict"))
-        });
-
-    pub(super) fn compress_transactions(input: &[u8]) -> std::io::Result<Vec<u8>> {
-        let mut compressor = new_txs_compressor()?;
-        compressor.compress(input)
+        Compressor::with_prepared_dictionary(&DICTIONARY)
     }
 
-    pub(crate) fn new_txs_compressor() -> std::io::Result<zstd::bulk::Compressor<'static>> {
-        zstd::bulk::Compressor::with_prepared_dictionary(&ZSTD_TXS_ENCODER_DICTIONARY)
+    pub(crate) fn decompress_legacy_transactions(input: &[u8]) -> std::io::Result<Vec<u8>> {
+        static DICTIONARY: LazyLock<DecoderDictionary<'static>> =
+            LazyLock::new(|| DecoderDictionary::new(LEGACY_TXS_DICTIONARY));
+        Decompressor::with_prepared_dictionary(&DICTIONARY)?
+            .decompress(input, MAX_TRANSACTIONS_UNCOMPRESSED_SIZE)
     }
 
-    pub(super) fn compress_events(input: &[u8]) -> std::io::Result<Vec<u8>> {
-        let mut compressor = new_events_compressor()?;
-        compressor.compress(input)
+    pub(crate) fn decompress_legacy_events(input: &[u8]) -> std::io::Result<Vec<u8>> {
+        static DICTIONARY: LazyLock<DecoderDictionary<'static>> =
+            LazyLock::new(|| DecoderDictionary::new(LEGACY_EVENTS_DICTIONARY));
+        Decompressor::with_prepared_dictionary(&DICTIONARY)?
+            .decompress(input, MAX_EVENTS_UNCOMPRESSED_SIZE)
+    }
+}
+
+/// Everything the `transactions` table stores for a block: its transactions
+/// with receipts, and its events.
+///
+/// Events repeat many of the values found in the calldata of the transaction
+/// that emitted them, so both are compressed together. The uncompressed layout
+/// is:
+///
+/// - length of the serialized transactions, as a little-endian `u32`,
+/// - serialized [transactions with
+///   receipts](dto::TransactionsWithReceiptsForBlock),
+/// - serialized [events](dto::EventsForBlock), or nothing if the events of the
+///   block are not known yet.
+///
+/// The length prefix lets readers deserialize only the part they need.
+pub(crate) struct BlockPayload(Vec<u8>);
+
+impl BlockPayload {
+    const PREFIX_LEN: usize = size_of::<u32>();
+
+    pub(crate) fn new(transactions: &[u8], events: Option<&[u8]>) -> anyhow::Result<Self> {
+        let transactions_len =
+            u32::try_from(transactions.len()).context("Serialized transactions are too large")?;
+        let events = events.unwrap_or_default();
+
+        let mut payload = Vec::with_capacity(Self::PREFIX_LEN + transactions.len() + events.len());
+        payload.extend_from_slice(&transactions_len.to_le_bytes());
+        payload.extend_from_slice(transactions);
+        payload.extend_from_slice(events);
+        Ok(Self(payload))
     }
 
-    pub(crate) fn new_events_compressor() -> std::io::Result<zstd::bulk::Compressor<'static>> {
-        zstd::bulk::Compressor::with_prepared_dictionary(&ZSTD_EVENTS_ENCODER_DICTIONARY)
+    pub(crate) fn compress(
+        &self,
+        compressor: &mut zstd::bulk::Compressor<'_>,
+    ) -> anyhow::Result<Vec<u8>> {
+        compressor
+            .compress(&self.0)
+            .context("Compressing block payload")
     }
 
-    pub(crate) fn decompress_transactions(input: &[u8]) -> std::io::Result<Vec<u8>> {
-        let mut decompressor = new_txs_decompressor()?;
-        decompressor.decompress(input, MAX_TRANSACTIONS_UNCOMPRESSED_SIZE)
+    pub(crate) fn decompress(input: &[u8]) -> anyhow::Result<Self> {
+        compression::decompress_block(input)
+            .context("Decompressing block payload")
+            .map(Self)
     }
 
-    fn new_txs_decompressor() -> std::io::Result<zstd::bulk::Decompressor<'static>> {
-        zstd::bulk::Decompressor::with_prepared_dictionary(&ZSTD_TXS_DECODER_DICTIONARY)
+    /// Returns the serialized transactions and events.
+    pub(crate) fn parts(&self) -> anyhow::Result<(&[u8], Option<&[u8]>)> {
+        let (len, rest) = self
+            .0
+            .split_first_chunk::<{ Self::PREFIX_LEN }>()
+            .context("Block payload is too short")?;
+        let (transactions, events) = rest
+            .split_at_checked(u32::from_le_bytes(*len) as usize)
+            .context("Block payload is truncated")?;
+        Ok((transactions, (!events.is_empty()).then_some(events)))
     }
 
-    pub(crate) fn decompress_events(input: &[u8]) -> std::io::Result<Vec<u8>> {
-        let mut decompressor = new_events_decompressor()?;
-        decompressor.decompress(input, MAX_EVENTS_UNCOMPRESSED_SIZE)
+    fn transactions(&self) -> anyhow::Result<Vec<dto::TransactionWithReceiptV4>> {
+        let (transactions, _) = self.parts()?;
+        let (transactions, _): (dto::TransactionsWithReceiptsForBlock, _) =
+            bincode::serde::decode_from_slice(transactions, bincode::config::standard())
+                .context("Deserializing transactions")?;
+        Ok(transactions.transactions_with_receipts())
     }
 
-    fn new_events_decompressor() -> std::io::Result<zstd::bulk::Decompressor<'static>> {
-        zstd::bulk::Decompressor::with_prepared_dictionary(&ZSTD_EVENTS_DECODER_DICTIONARY)
+    /// Returns `None` if the events of the block are not known yet.
+    pub(crate) fn events(&self) -> anyhow::Result<Option<Vec<Vec<dto::Event>>>> {
+        let (_, events) = self.parts()?;
+        events
+            .map(|events| {
+                let (events, _): (dto::EventsForBlock, _) =
+                    bincode::serde::decode_from_slice(events, bincode::config::standard())
+                        .context("Deserializing events")?;
+                Ok(events.events())
+            })
+            .transpose()
     }
+}
+
+fn serialize_events(events: &[Vec<Event>]) -> anyhow::Result<Vec<u8>> {
+    let events = dto::EventsForBlock::V0 {
+        events: events
+            .iter()
+            .map(|events| events.iter().cloned().map(Into::into).collect())
+            .collect(),
+    };
+    bincode::serde::encode_to_vec(events, bincode::config::standard()).context("Serializing events")
 }
 
 type TransactionsAndEventsByBlock = (Vec<(StarknetTransaction, Receipt)>, Vec<Vec<Event>>);
@@ -109,8 +193,8 @@ impl Transaction<'_> {
         let mut insert_transaction_stmt = self
             .inner()
             .prepare_cached(
-                "INSERT INTO transactions (block_number, transactions, events) VALUES \
-                 (:block_number, :transactions, :events)",
+                "INSERT INTO transactions (block_number, transactions) VALUES (:block_number, \
+                 :transactions)",
             )
             .context("Preparing insert transaction statement")?;
         let mut insert_transaction_hash_stmt = self
@@ -142,29 +226,14 @@ impl Transaction<'_> {
         let transactions_with_receipts =
             bincode::serde::encode_to_vec(transactions_with_receipts, bincode::config::standard())
                 .context("Serializing transaction")?;
-        let transactions_with_receipts =
-            compression::compress_transactions(&transactions_with_receipts)
-                .context("Compressing transaction")?;
-
-        let encoded_events = events
-            .map(|evts| {
-                let events = dto::EventsForBlock::V0 {
-                    events: evts
-                        .iter()
-                        .map(|evts| evts.iter().cloned().map(Into::into).collect())
-                        .collect(),
-                };
-                let events = bincode::serde::encode_to_vec(events, bincode::config::standard())
-                    .context("Serializing events")?;
-                compression::compress_events(&events).context("Compressing events")
-            })
-            .transpose()?;
+        let events = events.map(serialize_events).transpose()?;
+        let payload = BlockPayload::new(&transactions_with_receipts, events.as_deref())?
+            .compress(&mut compression::new_block_compressor()?)?;
 
         insert_transaction_stmt
             .execute(named_params![
                 ":block_number": &block_number,
-                ":transactions": &transactions_with_receipts,
-                ":events": &encoded_events,
+                ":transactions": &payload,
             ])
             .context("Inserting transaction data")?;
 
@@ -176,35 +245,30 @@ impl Transaction<'_> {
         block_number: BlockNumber,
         events: Vec<Vec<Event>>,
     ) -> anyhow::Result<()> {
-        let mut stmt = self
-            .inner()
-            .prepare_cached(
-                r"
-                UPDATE transactions
-                SET events = :events
-                WHERE block_number = :block_number
-                ",
-            )
-            .context("Preparing update events statement")?;
+        let payload = self
+            .query_block_payload(block_number)
+            .context("Querying block payload")?;
+        // Blocks without transactions have no row to update.
+        if let Some(payload) = payload {
+            let (transactions, _) = payload.parts()?;
+            let payload = BlockPayload::new(transactions, Some(&serialize_events(&events)?))?
+                .compress(&mut compression::new_block_compressor()?)?;
 
-        let encoded_events = dto::EventsForBlock::V0 {
-            events: events
-                .iter()
-                .cloned()
-                .map(|events| events.into_iter().map(Into::into).collect())
-                .collect(),
-        };
-        let encoded_events =
-            bincode::serde::encode_to_vec(encoded_events, bincode::config::standard())
-                .context("Serializing events")?;
-        let encoded_events =
-            compression::compress_events(&encoded_events).context("Compressing events")?;
-
-        stmt.execute(named_params![
-            ":block_number": &block_number,
-            ":events": &encoded_events,
-        ])
-        .context("Updating events")?;
+            self.inner()
+                .prepare_cached(
+                    r"
+                    UPDATE transactions
+                    SET transactions = :transactions
+                    WHERE block_number = :block_number
+                    ",
+                )
+                .context("Preparing update events statement")?
+                .execute(named_params![
+                    ":block_number": &block_number,
+                    ":transactions": &payload,
+                ])
+                .context("Updating events")?;
+        }
 
         let events = events.iter().flatten();
         self.upsert_block_event_filters(block_number, events)
@@ -396,10 +460,10 @@ impl Transaction<'_> {
         Ok(())
     }
 
-    fn query_transactions_by_block(
+    fn query_block_payload(
         &self,
         block_number: BlockNumber,
-    ) -> anyhow::Result<Vec<(StarknetTransaction, Receipt)>> {
+    ) -> anyhow::Result<Option<BlockPayload>> {
         let mut stmt = self.inner().prepare_cached(
             r"
             SELECT transactions
@@ -409,18 +473,46 @@ impl Transaction<'_> {
         )?;
         let mut rows = stmt.query(params![&block_number])?;
         let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        BlockPayload::decompress(row.get_blob(0)?).map(Some)
+    }
+
+    /// Returns the payload of the block containing the transaction, along with
+    /// the index of the transaction within that block.
+    fn query_block_payload_by_hash(
+        &self,
+        hash: TransactionHash,
+    ) -> anyhow::Result<Option<(BlockNumber, usize, BlockPayload)>> {
+        let mut stmt = self.inner().prepare_cached(
+            r"
+            SELECT transactions.block_number, idx, transactions
+            FROM transactions
+            JOIN transaction_hashes ON transactions.block_number = transaction_hashes.block_number
+            WHERE hash = ?
+            ",
+        )?;
+        let mut rows = stmt.query(params![&hash])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let block_number = row.get_block_number(0)?;
+        let idx = row.get_i64(1)?.try_into()?;
+        let payload = BlockPayload::decompress(row.get_blob(2)?)?;
+
+        Ok(Some((block_number, idx, payload)))
+    }
+
+    fn query_transactions_by_block(
+        &self,
+        block_number: BlockNumber,
+    ) -> anyhow::Result<Vec<(StarknetTransaction, Receipt)>> {
+        let Some(payload) = self.query_block_payload(block_number)? else {
             return Ok(vec![]);
         };
-        let transactions = row.get_blob(0)?;
-        let transactions = compression::decompress_transactions(transactions)
-            .context("Decompressing transactions")?;
-        let transactions: dto::TransactionsWithReceiptsForBlock =
-            bincode::serde::decode_from_slice(&transactions, bincode::config::standard())
-                .context("Deserializing transactions")?
-                .0;
-        let transactions = transactions.transactions_with_receipts();
 
-        Ok(transactions
+        Ok(payload
+            .transactions()?
             .into_iter()
             .map(
                 |dto::TransactionWithReceiptV4 {
@@ -459,95 +551,42 @@ impl Transaction<'_> {
         &self,
         block_number: BlockNumber,
     ) -> anyhow::Result<TransactionsAndEventsByBlock> {
-        let mut stmt = self.inner().prepare_cached(
-            r"
-            SELECT transactions, events
-            FROM transactions
-            WHERE block_number = ?
-            ",
-        )?;
-        let mut rows = stmt.query(params![&block_number])?;
-        let Some(row) = rows.next()? else {
+        let Some(payload) = self.query_block_payload(block_number)? else {
             return Ok((vec![], vec![]));
         };
-        let transactions = row.get_blob(0)?;
-        let transactions = compression::decompress_transactions(transactions)
-            .context("Decompressing transactions")?;
-        let transactions: dto::TransactionsWithReceiptsForBlock =
-            bincode::serde::decode_from_slice(&transactions, bincode::config::standard())
-                .context("Deserializing transactions")?
-                .0;
-        let transactions = transactions.transactions_with_receipts();
-        let events: Option<dto::EventsForBlock> = match row.get_optional_blob(1)? {
-            Some(events) => {
-                let events =
-                    compression::decompress_events(events).context("Decompressing events")?;
-                Some(
-                    bincode::serde::decode_from_slice(&events, bincode::config::standard())
-                        .context("Deserializing events")?
-                        .0,
-                )
-            }
-            None => None,
-        };
-        let events = events.map(|events| match events {
-            dto::EventsForBlock::V0 { events } => events,
-        });
-        Ok((
-            transactions
-                .into_iter()
-                .map(
-                    |dto::TransactionWithReceiptV4 {
-                         transaction,
-                         receipt,
-                     }| { (transaction.into(), receipt.into()) },
-                )
-                .collect(),
-            events
-                .map(|events| {
-                    events
-                        .into_iter()
-                        .map(|e| e.into_iter().map(Into::into).collect())
-                        .collect()
-                })
-                .unwrap_or_default(),
-        ))
+
+        let transactions = payload
+            .transactions()?
+            .into_iter()
+            .map(
+                |dto::TransactionWithReceiptV4 {
+                     transaction,
+                     receipt,
+                 }| { (transaction.into(), receipt.into()) },
+            )
+            .collect();
+        let events = payload
+            .events()?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|events| events.into_iter().map(Into::into).collect())
+            .collect();
+
+        Ok((transactions, events))
     }
 
     fn query_events_by_block(
         &self,
         block_number: BlockNumber,
     ) -> anyhow::Result<Option<Vec<Vec<Event>>>> {
-        let mut stmt = self.inner().prepare_cached(
-            r"
-            SELECT events
-            FROM transactions
-            WHERE block_number = ?
-            ",
-        )?;
-        let mut rows = stmt.query(params![&block_number])?;
-        let Some(row) = rows.next()? else {
+        let Some(payload) = self.query_block_payload(block_number)? else {
             return Ok(None);
         };
-        let events: Option<dto::EventsForBlock> = match row.get_optional_blob(0)? {
-            Some(events) => {
-                let events =
-                    compression::decompress_events(events).context("Decompressing events")?;
-                let events: dto::EventsForBlock =
-                    bincode::serde::decode_from_slice(&events, bincode::config::standard())
-                        .context("Deserializing events")?
-                        .0;
 
-                Some(events)
-            }
-            None => None,
-        };
-        let events = events.map(|e| e.events());
-
-        Ok(events.map(|events| {
+        Ok(payload.events()?.map(|events| {
             events
                 .into_iter()
-                .map(|e| e.into_iter().map(Into::into).collect())
+                .map(|events| events.into_iter().map(Into::into).collect())
                 .collect()
         }))
     }
@@ -556,96 +595,48 @@ impl Transaction<'_> {
         &self,
         hash: TransactionHash,
     ) -> anyhow::Result<Option<(BlockNumber, StarknetTransaction, Receipt)>> {
-        let mut stmt = self.inner().prepare_cached(
-            r"
-            SELECT transactions.block_number, transactions, idx
-            FROM transactions
-            JOIN transaction_hashes ON transactions.block_number = transaction_hashes.block_number
-            WHERE hash = ?
-            ",
-        )?;
-        let mut rows = stmt.query(params![&hash])?;
-        let Some(row) = rows.next()? else {
+        let Some((block_number, idx, payload)) = self.query_block_payload_by_hash(hash)? else {
             return Ok(None);
         };
-        let block_number = row.get_block_number(0)?;
-        let transactions = row.get_blob(1)?;
-        let idx: usize = row.get_i64(2)?.try_into()?;
-
-        let transactions = compression::decompress_transactions(transactions)
-            .context("Decompressing transactions")?;
-        let transactions: dto::TransactionsWithReceiptsForBlock =
-            bincode::serde::decode_from_slice(&transactions, bincode::config::standard())
-                .context("Deserializing transactions")?
-                .0;
-        let transactions = transactions.transactions_with_receipts();
         let dto::TransactionWithReceiptV4 {
             transaction,
             receipt,
-        } = transactions.get(idx).context("Transaction not found")?;
+        } = payload
+            .transactions()?
+            .into_iter()
+            .nth(idx)
+            .context("Transaction not found")?;
 
-        Ok(Some((
-            block_number,
-            transaction.clone().into(),
-            receipt.clone().into(),
-        )))
+        Ok(Some((block_number, transaction.into(), receipt.into())))
     }
 
     fn query_transaction_and_events_by_hash(
         &self,
         hash: TransactionHash,
     ) -> anyhow::Result<Option<TransactionAndEventsByHash>> {
-        let mut stmt = self.inner().prepare_cached(
-            r"
-            SELECT transactions.block_number, transactions, events, idx
-            FROM transactions
-            JOIN transaction_hashes ON transactions.block_number = transaction_hashes.block_number
-            WHERE hash = ?
-            ",
-        )?;
-        let mut rows = stmt.query(params![&hash])?;
-        let Some(row) = rows.next()? else {
+        let Some((block_number, idx, payload)) = self.query_block_payload_by_hash(hash)? else {
             return Ok(None);
-        };
-        let block_number = row.get_block_number(0)?;
-        let idx: usize = row.get_i64(3)?.try_into()?;
-        let transactions = row.get_blob(1)?;
-
-        let transactions = compression::decompress_transactions(transactions)
-            .context("Decompressing transactions")?;
-        let transactions: dto::TransactionsWithReceiptsForBlock =
-            bincode::serde::decode_from_slice(&transactions, bincode::config::standard())
-                .context("Deserializing transactions")?
-                .0;
-        let transactions = transactions.transactions_with_receipts();
-
-        let events: Option<Vec<Vec<dto::Event>>> = match row.get_optional_blob(2)? {
-            Some(events) => {
-                let events =
-                    compression::decompress_events(events).context("Decompressing events")?;
-                let events: dto::EventsForBlock =
-                    bincode::serde::decode_from_slice(&events, bincode::config::standard())
-                        .context("Deserializing events")?
-                        .0;
-                Some(events.events())
-            }
-            None => None,
         };
         let dto::TransactionWithReceiptV4 {
             transaction,
             receipt,
-        } = transactions.get(idx).context("Transaction not found")?;
-        let events = match events {
-            Some(events) => {
-                let events = events.get(idx).context("Events missing")?;
-                Some(events.iter().cloned().map(Into::into).collect())
-            }
-            None => None,
-        };
+        } = payload
+            .transactions()?
+            .into_iter()
+            .nth(idx)
+            .context("Transaction not found")?;
+        let events = payload
+            .events()?
+            .map(|events| {
+                let events = events.into_iter().nth(idx).context("Events missing")?;
+                anyhow::Ok(events.into_iter().map(Into::into).collect())
+            })
+            .transpose()?;
+
         Ok(Some((
             block_number,
-            transaction.clone().into(),
-            receipt.clone().into(),
+            transaction.into(),
+            receipt.into(),
             events,
         )))
     }
@@ -3591,5 +3582,78 @@ mod tests {
 
         let invalid = tx.transaction(target).unwrap();
         assert_eq!(invalid, None);
+    }
+
+    fn event(data: &[u8]) -> Event {
+        Event {
+            data: vec![event_data_bytes!(data)],
+            from_address: contract_address_bytes!(b"event source"),
+            keys: vec![event_key_bytes!(b"event key")],
+        }
+    }
+
+    #[test]
+    fn update_events_keeps_transactions() {
+        let (mut db, header, body) = setup();
+        let tx = db.transaction().unwrap();
+
+        let events: Vec<_> = (0..body.len())
+            .map(|i| vec![event(&[i as u8 + 1]); i])
+            .collect();
+        tx.update_events(header.number, events.clone()).unwrap();
+
+        let expected: Vec<_> = body
+            .into_iter()
+            .zip(events)
+            .map(|((transaction, receipt), events)| (transaction, receipt, events))
+            .collect();
+        for (transaction, receipt, events) in &expected {
+            let result = tx
+                .transaction_with_receipt(transaction.hash)
+                .unwrap()
+                .unwrap();
+            assert_eq!(&result.0, transaction);
+            assert_eq!(&result.1, receipt);
+            assert_eq!(&result.2, events);
+        }
+        let result = tx.transaction_data_for_block(header.number.into()).unwrap();
+        assert_eq!(result, Some(expected));
+    }
+
+    #[test]
+    fn missing_events_are_not_empty_events() {
+        let (_, _, body) = setup();
+        let header = BlockHeader::builder().finalize_with_hash(block_hash_bytes!(b"block hash"));
+        let mut db = crate::StorageBuilder::in_memory()
+            .unwrap()
+            .connection()
+            .unwrap();
+        let tx = db.transaction().unwrap();
+        tx.insert_block_header(&header).unwrap();
+        tx.insert_transaction_data(header.number, &body, None)
+            .unwrap();
+
+        let hash = body[0].0.hash;
+        assert_eq!(tx.transaction(hash).unwrap().unwrap(), body[0].0);
+        assert_eq!(tx.query_events_by_block(header.number).unwrap(), None);
+        tx.transaction_with_receipt(hash).unwrap_err();
+
+        tx.update_events(header.number, vec![vec![]; body.len()])
+            .unwrap();
+        assert_eq!(
+            tx.query_events_by_block(header.number).unwrap(),
+            Some(vec![vec![]; body.len()])
+        );
+        assert_eq!(
+            tx.transaction_with_receipt(hash).unwrap().unwrap().2,
+            vec![]
+        );
+    }
+
+    #[test]
+    fn corrupted_block_payload_is_an_error() {
+        BlockPayload(vec![0; 3]).parts().unwrap_err();
+        // Claims to contain more transaction data than there is.
+        BlockPayload(vec![2, 0, 0, 0, 1]).parts().unwrap_err();
     }
 }

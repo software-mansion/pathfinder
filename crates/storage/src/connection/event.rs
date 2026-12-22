@@ -677,7 +677,7 @@ impl RunningEventFilter {
         tx: &rusqlite::Transaction<'_>,
         latest: BlockNumber,
     ) -> anyhow::Result<Self> {
-        use super::transaction;
+        use super::transaction::BlockPayload;
 
         let mut last_to_block_stmt = tx.prepare(
             r"
@@ -688,7 +688,7 @@ impl RunningEventFilter {
         )?;
         let mut load_events_stmt = tx.prepare(
             r"
-            SELECT block_number, events
+            SELECT block_number, transactions
             FROM transactions
             WHERE block_number >= :first_running_event_filter_block
             ",
@@ -747,32 +747,13 @@ impl RunningEventFilter {
                 covered_blocks += 1;
 
                 let block_number = row.get_block_number(0)?;
-                let events = row
-                    .get_optional_blob(1)?
-                    .map(|events_blob| -> anyhow::Result<_> {
-                        let events = transaction::compression::decompress_events(events_blob)
-                            .context("Decompressing events")?;
-                        let events: transaction::dto::EventsForBlock =
-                            bincode::serde::decode_from_slice(&events, bincode::config::standard())
-                                .context("Deserializing events")?
-                                .0;
-
-                        Ok(events)
-                    })
-                    .transpose()?
-                    .map(|efb| {
-                        efb.events()
-                            .into_iter()
-                            .flatten()
-                            .map(Event::from)
-                            .collect::<Vec<_>>()
-                    });
+                let events = BlockPayload::decompress(row.get_blob(1)?)?.events()?;
                 let Some(events) = events else {
                     return Ok(None);
                 };
 
                 let mut bloom = BloomFilter::new();
-                for event in events {
+                for event in events.into_iter().flatten().map(Event::from) {
                     bloom.set_keys(&event.keys);
                     bloom.set_address(&event.from_address);
                 }

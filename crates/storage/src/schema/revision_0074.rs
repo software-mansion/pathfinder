@@ -174,8 +174,9 @@ fn rebuild_event_filter(
                 let events = row
                     .get_optional_blob(1)?
                     .map(|events_blob| -> anyhow::Result<_> {
-                        let events = transaction::compression::decompress_events(events_blob)
-                            .context("Decompressing events")?;
+                        let events =
+                            transaction::compression::decompress_legacy_events(events_blob)
+                                .context("Decompressing events")?;
                         let events: transaction::dto::EventsForBlock =
                             bincode::serde::decode_from_slice(&events, bincode::config::standard())
                                 .context("Deserializing events")?

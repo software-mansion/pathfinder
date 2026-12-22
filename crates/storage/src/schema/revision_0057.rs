@@ -20,10 +20,10 @@ pub(crate) fn migrate(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
         let insert_tx = insert_tx.clone();
         let transform_rx = transform_rx.clone();
 
-        let mut tx_compressor =
-            compression::new_txs_compressor().context("Create zstd transaction compressor")?;
+        let mut tx_compressor = compression::new_legacy_txs_compressor()
+            .context("Create zstd transaction compressor")?;
         let mut events_compressor =
-            compression::new_events_compressor().context("Create zstd events compressor")?;
+            compression::new_legacy_events_compressor().context("Create zstd events compressor")?;
 
         let transformer = thread::spawn(move || {
             for (block_number, transactions, events) in transform_rx.iter() {

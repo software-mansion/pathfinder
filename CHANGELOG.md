@@ -7,6 +7,12 @@ More expansive patch notes and explanations may be found in the specific [pathfi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+
+- Transactions, receipts and events of a block are now compressed together, which makes the `transactions` table about 20% smaller. This requires a database migration that rewrites the entire table: it can take several hours on a mainnet database and temporarily needs free disk space of up to the size of the table. Run `VACUUM` afterwards to shrink the database file. Older Pathfinder versions can't open a migrated database.
+
 ## [0.24.3] - 2026-11-24
 
 ### Changed
