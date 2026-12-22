@@ -54,7 +54,6 @@ const VERSION_KEY: &str = "user_version";
 
 type RocksDB = rust_rocksdb::DBWithThreadMode<rust_rocksdb::MultiThreaded>;
 type RocksDBBatch = rust_rocksdb::WriteBatchWithTransaction<false>;
-
 /// Specifies the [journal mode](https://sqlite.org/pragma.html#pragma_journal_mode)
 /// of the [Storage].
 #[derive(Clone, Copy, Debug)]
@@ -112,6 +111,36 @@ impl RocksDBInner {
             std::sync::atomic::Ordering::SeqCst,
         );
         TrieStorageIndex::new(next_index).expect("TrieStorageIndex counter exceeded i64::MAX")
+    }
+
+    /// Compacts every column family, so that all data ends up in the bottommost
+    /// level, compressed and without leftovers of overwritten entries.
+    pub(crate) fn compact(&self) {
+        for column in columns::COLUMNS {
+            tracing::info!(column = column.name, "Compacting RocksDB column family");
+            self.rocksdb
+                .compact_range_cf(&self.get_column(column), None::<&[u8]>, None::<&[u8]>);
+        }
+    }
+
+    fn log_column_sizes(&self) -> anyhow::Result<()> {
+        for column in columns::COLUMNS {
+            let cf = self.get_column(column);
+            let property = |name| -> anyhow::Result<u64> {
+                Ok(self
+                    .rocksdb
+                    .property_int_value_cf(&cf, name)
+                    .with_context(|| format!("Reading {name} of {}", column.name))?
+                    .unwrap_or_default())
+            };
+            tracing::info!(
+                column = column.name,
+                bytes = property("rocksdb.total-sst-files-size")?,
+                entries = property("rocksdb.estimate-num-keys")?,
+                "RocksDB column family size"
+            );
+        }
+        Ok(())
     }
 
     fn trie_next_index_atomic(&self, column: TrieColumn) -> &std::sync::atomic::AtomicU64 {
@@ -232,6 +261,14 @@ impl ReadOnlyStorageManager {
         self.0.create_read_only_pool(capacity)
     }
 }
+
+/// Size of the RocksDB block cache, which also holds the index and filter
+/// blocks. Kept small enough for a machine with 16 GiB of memory, as the page
+/// cache of the operating system is used on top of it.
+const ROCKSDB_BLOCK_CACHE_SIZE: usize = 2 * 1024 * 1024 * 1024;
+
+/// Memory all RocksDB column families may use for writes not yet flushed.
+const ROCKSDB_WRITE_BUFFER_SIZE: usize = 1024 * 1024 * 1024;
 
 pub struct StorageBuilder {
     database_path: PathBuf,
@@ -499,6 +536,8 @@ impl StorageBuilder {
         reconcile_rocksdb_with_sqlite(&mut connection, &rocksdb)
             .context("Reconciling RocksDB with SQLite after migration")?;
 
+        rocksdb.log_column_sizes()?;
+
         // Set the journal mode to the desired value.
         setup_journal_mode(&mut connection, self.journal_mode).context("Setting journal mode")?;
 
@@ -745,8 +784,12 @@ impl StorageBuilder {
 
         options.set_env(&env);
 
+        // Shared by all column families. Without it each one may buffer
+        // hundreds of megabytes, which adds up during the migration.
+        options.set_db_write_buffer_size(ROCKSDB_WRITE_BUFFER_SIZE);
+
         // TODO: make this configurable
-        let cache = rust_rocksdb::Cache::new_hyper_clock_cache(16 * 1024 * 1024 * 1024, 0);
+        let cache = rust_rocksdb::Cache::new_hyper_clock_cache(ROCKSDB_BLOCK_CACHE_SIZE, 0);
 
         let cfs = columns::COLUMNS
             .iter()

@@ -10,8 +10,9 @@ use super::{EventsForBlock, TransactionDataForBlock, TransactionWithReceipt};
 use crate::columns::Column;
 use crate::prelude::*;
 
-pub const TRANSACTIONS_AND_RECEIPTS_COLUMN: Column = Column::new("transactions_and_receipts");
-pub const EVENTS_COLUMN: Column = Column::new("events");
+pub const TRANSACTIONS_AND_RECEIPTS_COLUMN: Column =
+    Column::new("transactions_and_receipts").with_compressed_values();
+pub const EVENTS_COLUMN: Column = Column::new("events").with_compressed_values();
 pub const TRANSACTION_HASHES_COLUMN: Column = Column::new("transaction_hashes");
 
 pub(crate) mod compression {

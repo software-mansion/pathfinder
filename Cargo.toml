@@ -127,6 +127,7 @@ reqwest = { version = "0.13.3", default-features = false, features = [
 rstest = "0.27.0"
 rusqlite = "0.39.0"
 rust-rocksdb = { version = "0.45.0", default-features = false, features = [
+    "bindgen-runtime",
     "zstd",
 ] }
 rustls = "0.23.38"

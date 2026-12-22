@@ -1,4 +1,4 @@
-use rust_rocksdb::DataBlockIndexType;
+use rust_rocksdb::{DBCompressionType, DataBlockIndexType};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Column {
@@ -6,6 +6,7 @@ pub(crate) struct Column {
     key_prefix_length: Option<usize>,
     point_lookup: bool,
     optimize_for_hits: bool,
+    compressed_values: bool,
 }
 
 impl Column {
@@ -15,6 +16,7 @@ impl Column {
             key_prefix_length: None,
             point_lookup: false,
             optimize_for_hits: false,
+            compressed_values: false,
         }
     }
 
@@ -28,8 +30,12 @@ impl Column {
         block_based_options.set_ribbon_filter(10.0);
 
         options.optimize_level_style_compaction(512 * 1024 * 1024);
-        // TODO: evaluate enabling Zstd for bottommost level after benchmarking
-        // options.set_bottommost_compression_type(DBCompressionType::Zstd);
+        // The call above asks for LZ4, but only Zstd is compiled in, so without
+        // this nothing is compressed. Almost all data is in the bottommost
+        // level.
+        if !self.compressed_values {
+            options.set_bottommost_compression_type(DBCompressionType::Zstd);
+        }
 
         if self.point_lookup {
             block_based_options.set_block_size(4096);
@@ -70,6 +76,15 @@ impl Column {
     pub const fn with_optimize_for_hits(self) -> Self {
         Self {
             optimize_for_hits: true,
+            ..self
+        }
+    }
+
+    /// The values are compressed before they are stored, so RocksDB shouldn't
+    /// try again.
+    pub const fn with_compressed_values(self) -> Self {
+        Self {
+            compressed_values: true,
             ..self
         }
     }
