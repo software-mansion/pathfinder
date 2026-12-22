@@ -136,12 +136,17 @@ impl<'inner> Transaction<'inner> {
     pub(crate) fn rocksdb_for_test(&self) -> Arc<RocksDBInner> {
         Arc::clone(&self.rocksdb)
     }
+}
 
-    /// Flush pending RocksDB writes to disk so that subsequent reads within
-    /// this transaction can see them. RocksDB's WriteBatch is write-only;
-    /// get_pinned_cf only sees committed data. This bridges the gap in tests
-    /// that write-then-read within a single transaction.
-    pub(crate) fn flush_rocksdb_batch(&self) -> anyhow::Result<()> {
+impl Transaction<'_> {
+    /// Write pending RocksDB data so that subsequent reads within this
+    /// transaction can see it. RocksDB's WriteBatch is write-only, so reads
+    /// only see committed data.
+    ///
+    /// Only for tests which insert several blocks in one transaction, as the
+    /// written data stays even if the transaction is rolled back.
+    #[doc(hidden)]
+    pub fn flush_rocksdb_batch(&self) -> anyhow::Result<()> {
         let mut batch = self.batch.lock().expect("Batch lock poisoned");
         let old = std::mem::take(&mut *batch);
         self.rocksdb.rocksdb.write(&old)?;

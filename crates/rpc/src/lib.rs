@@ -524,6 +524,9 @@ pub mod test_utils {
             .insert_state_update(header0.number, &state_update0)
             .unwrap();
 
+        // Each block reads the tries of the previous one.
+        db_txn.flush_rocksdb_batch().unwrap();
+
         // Update block 1
         let mut storage_commitment_tree =
             StorageCommitmentTree::load(&db_txn, BlockNumber::GENESIS).unwrap();
@@ -573,6 +576,9 @@ pub mod test_utils {
         db_txn
             .insert_state_update(header1.number, &state_update1)
             .unwrap();
+
+        // Each block reads the tries of the previous one.
+        db_txn.flush_rocksdb_batch().unwrap();
 
         // Update block 2
         let mut storage_commitment_tree =

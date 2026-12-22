@@ -159,6 +159,8 @@ pub fn fill(storage: &Storage, blocks: &[Block], update_tries: Option<UpdateTrie
                         storage.clone(),
                     )
                     .unwrap();
+                    // The next block reads the tries of this one.
+                    db.flush_rocksdb_batch().unwrap();
                 }
             }
 
@@ -551,6 +553,8 @@ pub mod generate {
             );
             header.header.state_commitment = state_commitment;
             state_update.state_commitment = state_commitment;
+            // The next block reads the tries of this one.
+            db.flush_rocksdb_batch().unwrap();
         }
 
         for i in 1..blocks.len() {

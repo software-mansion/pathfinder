@@ -562,7 +562,15 @@ impl Transaction<'_> {
         contract_address: ContractAddress,
         key: StorageAddress,
     ) -> anyhow::Result<Option<StorageValue>> {
-        let Some(block_number) = self.block_number(block).context("Querying block number")? else {
+        // The block of a given number doesn't have to exist, it may be pruned
+        // or not committed yet.
+        let block_number = match block {
+            BlockId::Number(number) => Some(number),
+            BlockId::Hash(_) | BlockId::Latest => {
+                self.block_number(block).context("Querying block number")?
+            }
+        };
+        let Some(block_number) = block_number else {
             return Ok(None);
         };
 
@@ -605,7 +613,15 @@ impl Transaction<'_> {
         contract_address: ContractAddress,
         key: StorageAddress,
     ) -> anyhow::Result<Option<(StorageValue, BlockNumber)>> {
-        let Some(block_number) = self.block_number(block).context("Querying block number")? else {
+        // The block of a given number doesn't have to exist, it may be pruned
+        // or not committed yet.
+        let block_number = match block {
+            BlockId::Number(number) => Some(number),
+            BlockId::Hash(_) | BlockId::Latest => {
+                self.block_number(block).context("Querying block number")?
+            }
+        };
+        let Some(block_number) = block_number else {
             return Ok(None);
         };
 
