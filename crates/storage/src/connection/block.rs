@@ -118,19 +118,8 @@ impl Transaction<'_> {
             )
             .context("Deleting block from contract_updates table")?;
 
-        self.inner()
-            .execute(
-                "DELETE FROM nonce_updates WHERE block_number = ?",
-                params![&block],
-            )
-            .context("Deleting block from nonce_updates table")?;
-
-        self.inner()
-            .execute(
-                "DELETE FROM storage_updates WHERE block_number = ?",
-                params![&block],
-            )
-            .context("Deleting block from storage_updates table")?;
+        self.purge_state_update_data(block)
+            .context("Deleting nonce and storage updates from RocksDB")?;
 
         self.inner()
             .execute(
@@ -145,13 +134,6 @@ impl Transaction<'_> {
                 params![&block],
             )
             .context("Deleting block from class_commitment_leaves table")?;
-
-        self.inner()
-            .execute(
-                "DELETE FROM contract_state_hashes WHERE block_number = ?",
-                params![&block],
-            )
-            .context("Deleting block from contract_state_hashes table")?;
 
         self.inner()
             .execute(
@@ -436,27 +418,23 @@ impl Transaction<'_> {
     pub fn first_block_without_transactions(&self) -> anyhow::Result<Option<BlockNumber>> {
         let mut stmt = self
             .inner()
-            .prepare_cached(
-                r"
-                SELECT number
-                FROM block_headers
-                LEFT JOIN transactions ON transactions.block_number = block_headers.number
-                GROUP BY block_headers.number
-                HAVING COUNT(transactions.block_number) = 0
-                ORDER BY number ASC
-                LIMIT 1;
-                ",
-            )
-            .context("Preparing first_block_without_transactions query")?;
-
+            .prepare_cached("SELECT number FROM block_headers ORDER BY number ASC")?;
         let mut rows = stmt
-            .query(params![])
-            .context("Executing first_block_without_transactions")?;
-
-        match rows.next()? {
-            Some(row) => Ok(Some(row.get_block_number(0)?)),
-            None => Ok(None),
+            .query([])
+            .context("Iterating block_headers in ascending order")?;
+        let cf = self.rocksdb_get_column(&crate::connection::TRANSACTIONS_AND_RECEIPTS_COLUMN);
+        while let Some(row) = rows.next()? {
+            let block_number: BlockNumber = row.get_block_number(0)?;
+            let exists = self
+                .rocksdb()
+                .get_pinned_cf(&cf, block_number.get().to_be_bytes())
+                .context("Checking transactions blob presence")?
+                .is_some();
+            if !exists {
+                return Ok(Some(block_number));
+            }
         }
+        Ok(None)
     }
 
     pub fn first_block_with_missing_class_definitions(
@@ -497,6 +475,7 @@ impl Transaction<'_> {
             )
             .context("Preparing get event counts statement")?;
 
+        let max_len = u64::try_from(max_len.get()).expect("ptr size is 64 bits");
         let mut counts = stmt
             .query_map(
                 params![&block_number, &max_len.try_into_sql_int()?],
@@ -530,6 +509,7 @@ impl Transaction<'_> {
             )
             .context("Preparing get transaction counts statement")?;
 
+        let max_len = u64::try_from(max_len.get()).expect("ptr size is 64 bits");
         let mut rows = stmt
             .query_map(
                 params![&block_number, &max_len.try_into_sql_int()?],
