@@ -16,6 +16,9 @@ bench run \
 
 See `bench run --help` for all options.
 
+With `--db`, every binary gets its own copy of the database, and runs all scenarios that need one on it.
+It migrates the copy once, when it first opens it.
+
 ### Sync
 
 `sync` measures how fast Pathfinder syncs new blocks.
@@ -80,7 +83,8 @@ Each run creates a new directory in `--output-dir`, named after its start time a
   - `schema_version`, which goes up whenever the format changes
 - `report.md`, which is a human-readable summary of the run
 - `<label>-open.log`, `<label>-sync.log` and `<label>-rpc.log` hold the
-  output of each node, with `--db`.
+  output of each node, with `--db`. A migration is in `<label>-rpc.log`, or in
+  `<label>-open.log`, which is only written if the RPC load didn't run or failed.
 - `corpus/<method>.json` holds the requests of each RPC method.
 
 ## Running on GCP

@@ -13,11 +13,13 @@ use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use clap::Args;
+use corpus::Corpus;
 pub use load::Phase;
 pub use method::Method;
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Runtime;
 
-use crate::node::{self, Database, StarknetNetwork};
+use crate::node::{self, Database, Node, StarknetNetwork};
 use crate::run::{sanitize_label, Binary};
 
 /// The newest JSON-RPC version all supported releases serve.
@@ -125,25 +127,43 @@ impl fmt::Display for BlockRange {
     }
 }
 
-/// Measure every method on every build, adding to `results` as it goes. The
-/// requests go to `corpus/` in the run directory.
-pub fn run(
-    binaries: &[Binary],
-    db: &Database<'_>,
-    settings: &Settings,
-    run_dir: &Path,
-    results: &mut Vec<MethodResult>,
-) -> Result<()> {
-    let runtime = tokio::runtime::Runtime::new()?;
-    let mut corpus = None;
-    for binary in binaries {
+/// Measures the RPC load, one build after another.
+pub struct RpcLoad<'a> {
+    db: &'a Database<'a>,
+    settings: &'a Settings,
+    run_dir: &'a Path,
+    runtime: Runtime,
+    /// The requests, built by the first build. They go to `corpus/` in the
+    /// run directory.
+    corpus: Option<Corpus>,
+    results: Vec<MethodResult>,
+}
+
+impl<'a> RpcLoad<'a> {
+    pub fn new(db: &'a Database<'a>, settings: &'a Settings, run_dir: &'a Path) -> Result<Self> {
+        Ok(Self {
+            db,
+            settings,
+            run_dir,
+            runtime: Runtime::new()?,
+            corpus: None,
+            results: Vec::new(),
+        })
+    }
+
+    /// Measure every method on `binary`, adding to the results as it goes.
+    /// Returns the stopped node, so its copy of the database can be reused.
+    pub fn measure(&mut self, binary: &Binary) -> Result<Node> {
+        let settings = self.settings;
         let label = &binary.label;
-        let log = run_dir.join(format!("{}-rpc.log", sanitize_label(label)));
+        let log = self
+            .run_dir
+            .join(format!("{}-rpc.log", sanitize_label(label)));
         eprintln!("Starting {label} for the RPC load");
-        let mut node = node::start(binary, db, &log)?;
+        let mut node = node::start(binary, self.db, &log)?;
         let base_url = node.rpc_base_url();
 
-        let corpus = match corpus {
+        let corpus = match self.corpus {
             Some(ref corpus) => {
                 eprintln!("Checking the requests on {label}");
                 corpus::check(&base_url, corpus)?;
@@ -151,15 +171,16 @@ pub fn run(
             }
             None => {
                 let generated = corpus::generate(&base_url, settings.seed, settings.blocks)?;
-                corpus::write(&generated, &run_dir.join("corpus"))?;
-                corpus.insert(generated)
+                corpus::write(&generated, &self.run_dir.join("corpus"))?;
+                self.corpus.insert(generated)
             }
         };
 
         for (&method, bodies) in corpus {
             eprintln!("Measuring {method} on {label}");
             let mut measure = |clients, seconds| -> Result<Phase> {
-                let phase = load::measure(&runtime, &base_url, bodies.clone(), clients, seconds);
+                let phase =
+                    load::measure(&self.runtime, &base_url, bodies.clone(), clients, seconds);
                 // A crash shows up as errors, and every method after it would
                 // fail too.
                 node.ensure_running()
@@ -167,7 +188,7 @@ pub fn run(
                 phase.with_context(|| format!("{method} on {label}"))
             };
             measure(1, WARMUP_SECONDS)?;
-            results.push(MethodResult {
+            self.results.push(MethodResult {
                 method,
                 label: label.clone(),
                 sequential: measure(1, settings.seconds)?,
@@ -175,8 +196,12 @@ pub fn run(
             });
         }
         node.stop(node::STOP_TIMEOUT)?;
+        Ok(node)
     }
-    Ok(())
+
+    pub fn into_results(self) -> Vec<MethodResult> {
+        self.results
+    }
 }
 
 /// Some 100 000 blocks from late 2026, held by every snapshot since.

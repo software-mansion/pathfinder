@@ -9,8 +9,9 @@ use time::OffsetDateTime;
 use crate::compile::CompileResults;
 use crate::metadata::RunMetadata;
 use crate::node::{Database, StarknetNetwork};
-use crate::rpc::{RpcArgs, RpcResults};
-use crate::{compile, report, rpc, snapshot};
+use crate::rpc::{RpcArgs, RpcLoad, RpcResults};
+use crate::snapshot::{self, SnapshotRun};
+use crate::{compile, report};
 
 #[derive(Args, Debug, Clone)]
 pub struct RunArgs {
@@ -111,20 +112,42 @@ pub fn run(args: &RunArgs) -> Result<PathBuf> {
     // still written.
     let mut errors = Vec::new();
     if let Some(db) = &db {
-        if let Some(settings) = rpc {
-            let mut results = Vec::new();
-            if let Err(error) = rpc::run(&binaries, db, &settings, &run_dir, &mut results) {
-                errors.push(error.context("RPC load"));
+        let mut rpc_load = rpc
+            .as_ref()
+            .map(|settings| RpcLoad::new(db, settings, &run_dir))
+            .transpose()?;
+        let mut snapshot_run = snapshot_scenarios
+            .any()
+            .then(|| SnapshotRun::new(db, snapshot_scenarios, &run_dir))
+            .transpose()?;
+        let mut rpc_failed = false;
+        // All scenarios of a build run on one copy of the database, as a
+        // migration can take hours. The copy is removed before the next build.
+        for binary in &binaries {
+            let label = &binary.label;
+            let mut node = None;
+            // The other builds are compared with the first, so after a failure
+            // the rest is skipped.
+            if let Some(rpc_load) = rpc_load.as_mut().filter(|_| !rpc_failed) {
+                match rpc_load.measure(binary) {
+                    Ok(stopped) => node = Some(stopped),
+                    Err(error) => {
+                        rpc_failed = true;
+                        errors.push(error.context(format!("RPC load: {label}")));
+                    }
+                }
             }
-            metadata.rpc = Some(RpcResults { settings, results });
+            if let Some(snapshot_run) = &mut snapshot_run {
+                if let Err(error) = snapshot_run.measure(binary, node) {
+                    errors.push(error.context(format!("disk usage and sync: {label}")));
+                }
+            }
         }
-        if snapshot_scenarios.any() {
-            let mut results = snapshot::Results::new(db, snapshot_scenarios)?;
-            if let Err(error) =
-                snapshot::run(&binaries, db, snapshot_scenarios, &run_dir, &mut results)
-            {
-                errors.push(error.context("disk usage and sync"));
-            }
+        let rpc_results = rpc_load.map(RpcLoad::into_results);
+        metadata.rpc = rpc
+            .zip(rpc_results)
+            .map(|(settings, results)| RpcResults { settings, results });
+        if let Some(results) = snapshot_run.map(SnapshotRun::into_results) {
             metadata.disk_usage = results.disk_usage;
             metadata.sync = results.sync;
         }
