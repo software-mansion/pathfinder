@@ -41,6 +41,7 @@ pub(crate) fn migrate(tx: &Transaction<'_>) -> anyhow::Result<()> {
         RunningEventFilter {
             filter: AggregateBloom::new(BlockNumber::GENESIS),
             next_block: BlockNumber::GENESIS,
+            last_completed: None,
         }
     };
 
