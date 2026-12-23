@@ -1082,10 +1082,22 @@ mod tests {
     /// commit) cannot see the `event_filters` row for the completed range
     /// yet. Such a reader must still find the events of the last blocks of the
     /// range that it _can_ see.
-    #[test]
-    fn events_visible_while_range_end_block_is_uncommitted() {
-        let range_len = usize::try_from(AGGREGATE_BLOOM_BLOCK_RANGE_LEN).unwrap();
-        let n_blocks = range_len + 2;
+    #[rstest]
+    // E.g. block 8190 while 8191 is uncommitted on mainnet, 22 and 23 in tests.
+    #[case::within_one_range(AGGREGATE_BLOOM_BLOCK_RANGE_LEN - 1, AGGREGATE_BLOOM_BLOCK_RANGE_LEN - 2)]
+    // Blocks 20..=46 while 47 is uncommitted in tests. The first range is already
+    // in the database, the second one is only in memory.
+    #[case::spanning_two_ranges(
+        2 * AGGREGATE_BLOOM_BLOCK_RANGE_LEN - 1,
+        AGGREGATE_BLOOM_BLOCK_RANGE_LEN - 4
+    )]
+    fn events_visible_while_range_end_block_is_uncommitted(
+        #[case] range_end: u64,
+        #[case] from_block: u64,
+    ) {
+        let range_end = usize::try_from(range_end).unwrap();
+        let from_block = BlockNumber::new_or_panic(from_block);
+        let n_blocks = range_end + 1;
         let transactions_per_block = 1;
         let headers = create_blocks(n_blocks);
         let transactions_and_receipts =
@@ -1122,64 +1134,75 @@ mod tests {
             .create_pool(NonZeroU32::new(4).unwrap())
             .unwrap();
 
-        let last_in_range = range_len - 1; // e.g. 8191 on mainnet, 23 in tests
-        let probe = last_in_range - 1; // e.g. 8190 on mainnet
+        // The latest block visible to readers.
+        let to_block = headers[range_end - 1].number;
 
         // Sync: commit every block up to (excluding) the last block of the
         // range.
         let mut writer = db.connection().unwrap();
         let tx = writer.transaction().unwrap();
-        for i in 0..last_in_range {
+        for i in 0..range_end {
             insert_block_data(&tx, i);
         }
         tx.commit().unwrap();
 
-        let constraints = EventConstraints {
-            from_block: Some(headers[probe].number),
-            to_block: Some(headers[probe].number),
-            page_size: 1024,
-            ..Default::default()
-        };
         let expected: Vec<_> = emitted_events
             .iter()
-            .filter(|e| e.block_number == headers[probe].number)
+            .filter(|e| (from_block..=to_block).contains(&e.block_number))
             .cloned()
             .collect();
         assert!(!expected.is_empty());
+
+        // Follows continuation tokens until the last page, like an RPC client.
+        let all_pages = |tx: &Transaction<'_>| {
+            let mut constraints = EventConstraints {
+                from_block: Some(from_block),
+                to_block: Some(to_block),
+                page_size: 1024,
+                ..Default::default()
+            };
+            let mut events = vec![];
+            loop {
+                let page = tx
+                    .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
+                    .unwrap();
+                events.extend(page.events);
+                let Some(token) = page.continuation_token else {
+                    return events;
+                };
+                constraints.from_block = Some(token.block_number);
+                constraints.offset = token.offset;
+            }
+        };
 
         let mut reader = db.connection().unwrap();
 
         // Sanity check: before the range-end block is inserted, it works.
         {
             let rtx = reader.transaction().unwrap();
-            let page = rtx
-                .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
-                .unwrap();
-            assert_eq!(page.events, expected);
+            assert_eq!(all_pages(&rtx), expected);
         }
 
         // Sync: the last block of the range is inserted but NOT yet committed.
         let wtx = writer.transaction().unwrap();
-        insert_block_data(&wtx, last_in_range);
+        insert_block_data(&wtx, range_end);
 
-        // RPC: a concurrent reader queries a block it can see.
+        // RPC: a concurrent reader queries blocks it can see.
         {
             let rtx = reader.transaction().unwrap();
             assert_eq!(
                 rtx.block_number(pathfinder_common::BlockId::Latest)
                     .unwrap(),
-                Some(headers[probe].number)
+                Some(to_block)
             );
-            let page = rtx
-                .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
-                .unwrap();
             assert_eq!(
-                page.events, expected,
-                "getEvents for block {probe} returned no events while block {last_in_range} (end \
-                 of aggregate filter range) was being committed"
+                all_pages(&rtx),
+                expected,
+                "getEvents for blocks {from_block}..={to_block} missed events while block \
+                 {range_end} (end of aggregate filter range) was being committed"
             );
             let (in_range, _) = rtx
-                .events_in_range(headers[probe].number, headers[probe].number, vec![], vec![])
+                .events_in_range(from_block, to_block, vec![], vec![])
                 .unwrap();
             assert_eq!(in_range, expected);
         }
@@ -1187,10 +1210,7 @@ mod tests {
         // After the commit everything is visible again.
         wtx.commit().unwrap();
         let rtx = reader.transaction().unwrap();
-        let page = rtx
-            .events(&constraints, *EVENT_FILTERS_BLOCK_RANGE_LIMIT)
-            .unwrap();
-        assert_eq!(page.events, expected);
+        assert_eq!(all_pages(&rtx), expected);
     }
 
     #[rstest]

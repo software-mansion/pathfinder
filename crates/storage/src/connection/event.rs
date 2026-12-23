@@ -150,7 +150,6 @@ impl Transaction<'_> {
                 &mut running_event_filter.filter,
                 AggregateBloom::new(block_number + 1),
             );
-            running_event_filter.next_block = block_number + 1;
             running_event_filter.last_completed = Some(Arc::new(completed));
         }
 
