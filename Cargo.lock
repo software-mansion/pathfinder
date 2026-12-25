@@ -9174,6 +9174,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "util",
 ]
