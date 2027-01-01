@@ -51,7 +51,7 @@ jobs:
       - uses: arduino/setup-protoc@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: taiki-e/install-action@v2.90.3
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: nextest
       - uses: gerlero/add-apt-repository@v1.2.1
@@ -97,7 +97,7 @@ jobs:
       - uses: arduino/setup-protoc@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: taiki-e/install-action@v2.90.3
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: nextest
       - name: Clear cache
@@ -139,7 +139,7 @@ jobs:
       - uses: arduino/setup-protoc@v3.0.0
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: taiki-e/install-action@v2.90.3
+      - uses: taiki-e/install-action@v2.91.12
         with:
           tool: nextest
       - name: Clear cache
@@ -240,7 +240,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: crate-ci/typos@v1.51.1
+      - uses: crate-ci/typos@v1.53.0
         with:
           files: .
 

@@ -61,7 +61,7 @@ jobs:
                 repo-token: ${{ secrets.GITHUB_TOKEN }}
             - name: Build release archive
               id: build
-              uses: taiki-e/upload-rust-binary-action@v1.30.2
+              uses: taiki-e/upload-rust-binary-action@v1.31.0
               with:
                 bin: pathfinder
                 target: ${{ matrix.target }}
