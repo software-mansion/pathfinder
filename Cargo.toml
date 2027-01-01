@@ -63,7 +63,7 @@ blockifier = { version = "0.21.0-rc.1", features = [
     "reexecution",
 ] }
 bytes = "1.11.1"
-cached = "0.59.0"
+cached = "4.2.0"
 # This one needs to match the version used by blockifier
 cairo-lang-starknet-classes = "=2.22.0-rc.0"
 # This one needs to match the version used by blockifier
@@ -98,11 +98,11 @@ libp2p = { version = "0.57.1", default-features = false }
 libp2p-identity = "0.3.0"
 libp2p-plaintext = "0.44.0"
 libp2p-swarm-test = "0.7.0"
-metrics = "0.24.5"
-metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
+metrics = "0.25.1"
+metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 mime = "0.3"
 mockall = "0.15.0"
-num-bigint = "0.4.6"
+num-bigint = "0.5.1"
 num-traits = "0.2.19"
 paste = "1.0.15"
 pretty_assertions_sorted = "1.2.3"
@@ -124,12 +124,12 @@ reqwest = { version = "0.13.3", default-features = false, features = [
     "gzip",
     "deflate",
 ] }
-rstest = "0.27.0"
+rstest = "0.29.1"
 rusqlite = "0.39.0"
 rustls = "0.23.38"
 # TODO(#3625): Remove once fixed upstream.
 # Blockifier `0.21.0-rc.1` pins `salsa = "=0.28.2"`, which requires this entry here.
-salsa-macro-rules = "=0.28.2"
+salsa-macro-rules = "=0.29.0"
 semver = "1.0.28"
 serde = "1.0.228"
 serde_json = "1.0.149"
@@ -137,13 +137,13 @@ serde_with = "3.19.0"
 sha2 = "0.11.0"
 sha3 = "0.12"
 siphasher = "1.0.3"
-smallvec = "1.15.1"
+smallvec = "2.0.0"
 # This one needs to match the version used by blockifier
-starknet-types-core = "=0.2.4"
+starknet-types-core = "=1.0.0"
 # This one needs to match the version used by blockifier
 starknet_api = { version = "0.21.0-rc.1" }
 syn = "3.0"
-sysinfo = "0.39.3"
+sysinfo = "0.40.5"
 tempfile = "3.27"
 test-log = { version = "0.2.20", features = ["trace"] }
 thiserror = "2.0.18"
@@ -152,7 +152,7 @@ time = "0.3.47"
 tokio = "1.52"
 tokio-retry = "0.3.1"
 tokio-stream = "0.1.18"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tokio-util = { version = "0.7.18", features = ["rt"] }
 tower = { version = "0.5.3", default-features = false }
 tower-http = { version = "0.7.1", default-features = false }
